@@ -254,7 +254,7 @@ A pure Dart and Flutter client SDK for connecting mobile and desktop apps to Aft
 * **Installation**:
   ```yaml
   dependencies:
-    afterlink: ^2.0.1
+    afterlink: ^2.0.3
   ```
 * **Usage**:
   ```dart
@@ -812,10 +812,14 @@ AfterLink/
 │   │   └── types/          # TypeScript definitions
 │   ├── browser/            # Browser SDK (WebSocket transport)
 │   │   └── types/          # TypeScript definitions
-│   ├── cli/                # CLI tool (ping, call, inspect, monitor)
+│   ├── cli/                # CLI tool (ping, call, inspect, monitor, upgrade)
 │   │   └── types/          # TypeScript definitions
+│   ├── cluster/            # Multi-process clustering with Redis / Redis Cluster
+│   ├── afterlink/          # Umbrella meta-package (`afterlink`)
 │   └── ai-assistant/       # Offline RAG AI assistant (100% local)
 │       └── src/            # rag.js, chat.js, preprocess.js, reranker.js
+├── python/                 # Python async/sync SDK (`pip install afterlink`)
+├── dart/                   # Dart/Flutter client SDK (`pubspec: afterlink`)
 ├── examples/
 │   ├── demo-runner/        # Interactive showcase (7 demos)
 │   ├── demo-chat/          # Real-time chat app
@@ -825,14 +829,15 @@ AfterLink/
 │   ├── tls-example/        # TLS server + client demo
 │   ├── compression-example/# Compression demo
 │   ├── rate-limit-shutdown-example/
-│   └── browser-example/    # Browser WebSocket + health dashboard
+│   ├── browser-example/    # Browser WebSocket + health dashboard
+│   └── web-demo/           # Interactive AL/2 web demo + Astryx playground
 ├── benchmarks/             # Performance benchmarks (vs WebSocket, Socket.IO)
 ├── docs/                   # Protocol and API documentation
 │   ├── cli.md              # CLI reference
 │   ├── browser.md          # Browser client guide
 │   ├── health.md           # Health endpoint guide
 │   └── errors.md           # Error handling guide
-├── scripts/                # Release scripts (changelog check)
+├── scripts/                # Release scripts (changelog check, npm scope prep)
 ├── CHANGELOG.md            # Formal versioned changelog
 ├── install.sh              # Linux/macOS installer
 ├── install.ps1             # Windows installer
@@ -847,21 +852,23 @@ AfterLink/
 ## Testing
 
 ```bash
-# Run all tests (106 tests)
+# Run all JS workspace tests (138 tests)
 pnpm test
 
-# Individual package tests
-pnpm test:core     # 64 tests (Frame, Serializer, Compression, Errors)
-pnpm test:server   # 19 tests (Rate Limit, Shutdown, Health)
-pnpm test:client   # 6 tests (Client API)
-pnpm test:browser  # 9 tests (WebSocket bridge integration)
-pnpm test:cli      # 8 tests (CLI integration)
+# Individual JS package tests
+pnpm test:core                                 # 75 tests (Frame, FrameV2, Serializer, TcpClient, Compression, Errors)
+pnpm test:server                               # 26 tests (Health, Tracing, Metrics, Shutdown, Rate Limit)
+pnpm test:client                               # 11 tests (Client API, AL/2 negotiation)
+pnpm test:cluster                              # 6 tests (ClusterManager, RedisAdapter)
+pnpm --filter @ajaymyth/browser test           # 12 tests (WebSocket bridge & AL/2 integration)
+pnpm --filter @ajaymyth/cli test               # 8 tests (CLI integration)
 
-# Integration tests
-node test-demos.js
+# Python & Dart SDK tests
+cd python && pytest                            # 7 tests (Client, Errors, Protocol)
+cd dart && dart analyze && dart test           # 4 tests (Errors, Protocol vectors)
 
-# Demo showcase
-cd examples/demo-runner && node index.js
+# Interactive web demo smoke test (with `pnpm demo:web` running)
+node examples/web-demo/smoke-test.js
 ```
 
 ---
@@ -1032,8 +1039,10 @@ Week 16      [████] Prometheus metrics + playground UI launch
 | JWT auth fixes, TcpClient, ws-bridge hardening | June 2026 | v1.2.1 | ✅ Released |
 | Offline RAG AI assistant (100% accuracy) | June 2026 | v1.2.1 | ✅ Released |
 | **`afterlink upgrade` CLI, workspace fixes, security package hardening** | **June 2026** | **v1.2.4** | **✅ Released** |
-| Cluster + Python + Dart SDKs | July 2026 | v2.0.1 | ✅ Released |
-| Metrics, Protocol v2, Playground | July 2026 | v2.0.1 | ✅ Released |
+| Cluster + Python + Dart SDKs, Protocol v2, Metrics | July 2026 | v2.0.0–v2.0.1 | ✅ Released |
+| Redis Cluster support, `msgpack_dart` migration, CI fixes | July 2026 | v2.0.1 | ✅ Released |
+| Cross-SDK documentation & unified version alignment | July 2026 | v2.0.2 | ✅ Released |
+| **AL/2 negotiation across JS/Python/Dart + interactive web demo** | **October 2026** | **v2.0.3** | **✅ Released** |
 
 ---
 

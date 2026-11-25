@@ -8,7 +8,7 @@ Add the dependency to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  afterlink: ^2.0.1
+  afterlink: ^2.0.3
 ```
 
 ## Usage

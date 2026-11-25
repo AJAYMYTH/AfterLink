@@ -9,7 +9,15 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+### Added
+- **CI — PyPI trusted publishing**: added [`.github/workflows/publish-pypi.yml`](.github/workflows/publish-pypi.yml) using OIDC (`pypa/gh-action-pypi-publish`) to publish the Python SDK.
+- **Docs & Project Memory**: added `AGENTS.md` (Astryx v2.0.3 design system guidance), `MEMORY.md`, and `codebase-memory-mcp` ADR; updated `README.md`, `dart/README.md`, and `docs/index.html` to reflect `v2.0.3`.
+
+### Changed
+- **Web Demo — Astryx design system (`examples/web-demo`)**: migrated styling to `@astryxdesign/core` + `@astryxdesign/theme-neutral` CSS tokens, added light/dark theme switching, replaced emojis with an inline `#ic-*` SVG sprite, and added `public/brand/` PNG lockup/favicons.
+- **CI — Release workflow (`.github/workflows/release.yml`)**: upgraded `pnpm/action-setup` to `v6.1.0`, added npm OIDC trusted-publishing diagnostics, enabled `workflow_dispatch`, and added an optional `only` (`pnpm --filter`) input for targeted package republishing.
+- **Dart CHANGELOG**: added `2.0.3` release notes to `dart/CHANGELOG.md` for pub.dev publishing.
+- **Repo cleanup**: removed `AfterLink-v2.0.0-Phase3-PRD (1).md` and excluded local `scratch/` and draft SVGs in `.gitignore`.
 
 ---
 

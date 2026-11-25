@@ -45,3 +45,10 @@ examples/web-demo/public/sdk.js.map
 
 # Web demo — Astryx design-system CSS (copied out of node_modules at server start)
 examples/web-demo/public/astryx/
+
+# Local scratch scripts & browser verification screenshots
+scratch/
+
+# Unreferenced local SVG drafts
+docs/assets/afterlink-architecture.svg
+docs/assets/identity-card.svg
