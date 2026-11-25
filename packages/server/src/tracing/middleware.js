@@ -25,6 +25,12 @@ function createTracingMiddleware(tracingManager) {
 
     return tracingManager.runWithSpan(rootSpan, async () => {
       const handlerSpan = tracingManager.startSpan(`afterlink.handler ${route}`, {}, 'INTERNAL');
+      const prevTraceId = req.traceId;
+      const prevLog = req.log;
+      req.traceId = handlerSpan.traceId;
+      if (req.log && typeof req.log.child === 'function') {
+        req.log = req.log.child({ traceId: handlerSpan.traceId });
+      }
       
       try {
         await tracingManager.runWithSpan(handlerSpan, async () => {

@@ -40,6 +40,7 @@
   "dependencies": {
     "@ajaymyth/client": "workspace:*",
     "@ajaymyth/core": "workspace:*",
+    "@ajaymyth/mcp": "workspace:*",
     "commander": "^12.0.2"
   },
   "engines": {

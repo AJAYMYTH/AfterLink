@@ -17,7 +17,7 @@
     "pubsub",
     "rpc",
     "realtime",
-    "communication",
+    "mcp",
     "networking"
   ],
   "files": [
@@ -29,6 +29,7 @@
   },
   "scripts": {},
   "dependencies": {
+    "@ajaymyth/app": "workspace:*",
     "@ajaymyth/core": "workspace:*",
     "@ajaymyth/server": "workspace:*",
     "@ajaymyth/client": "workspace:*"
@@ -36,6 +37,7 @@
   "optionalDependencies": {
     "@ajaymyth/cli": "workspace:*",
     "@ajaymyth/browser": "workspace:*",
-    "@ajaymyth/cluster": "workspace:*"
+    "@ajaymyth/cluster": "workspace:*",
+    "@ajaymyth/mcp": "workspace:*"
   }
 }

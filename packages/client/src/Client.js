@@ -1,9 +1,15 @@
+const EventEmitter = require('events');
 const { createClientTransport, isTLSUrl } = require('./transport/tls');
 const {
   Frame,
   FrameTypes: {
     REQUEST,
+    ROUTE_REQUEST,
     RESPONSE,
+    STREAM_START,
+    STREAM_DATA,
+    STREAM_END,
+    PRIORITY_ACK,
     ERROR,
     HELLO,
     HELLO_ACK,
@@ -21,12 +27,105 @@ const {
   errors: {
     ConnectionTimeoutError,
     TLSCertInvalidError,
-    AfterLinkError,
     fromFramePayload,
     DecompressionFailedError,
   },
 } = require('@ajaymyth/core');
 const PendingRequests = require('./PendingRequests');
+const { CircuitBreaker, withRetry } = require('./Resilience');
+
+class AfterLinkClientStream extends EventEmitter {
+  constructor(id, onCancel) {
+    super();
+    this.id = id;
+    this.meta = null;
+    this.summary = null;
+    this._queue = [];
+    this._waiters = [];
+    this._ended = false;
+    this._error = null;
+    this._onCancel = onCancel;
+  }
+
+  _onStart(meta) {
+    this.meta = meta;
+    this.emit('start', meta);
+  }
+
+  _onData(chunk, envelope) {
+    if (this._ended) return;
+    this.emit('data', chunk, envelope);
+    if (this._waiters.length > 0) {
+      const waiter = this._waiters.shift();
+      waiter.resolve({ value: chunk, done: false });
+    } else {
+      this._queue.push(chunk);
+    }
+  }
+
+  _onEnd(summary) {
+    if (this._ended) return;
+    this._ended = true;
+    this.summary = summary;
+    this.emit('end', summary);
+    while (this._waiters.length > 0) {
+      const waiter = this._waiters.shift();
+      waiter.resolve({ value: undefined, done: true });
+    }
+  }
+
+  _onError(err) {
+    if (this._ended) return;
+    this._ended = true;
+    this._error = err;
+    if (this.listenerCount('error') > 0) {
+      this.emit('error', err);
+    }
+    while (this._waiters.length > 0) {
+      const waiter = this._waiters.shift();
+      waiter.reject(err);
+    }
+  }
+
+  cancel(reason = new Error('Stream cancelled')) {
+    if (this._ended) return;
+    if (this._onCancel) this._onCancel(this.id);
+    this._onError(reason);
+  }
+
+  async collect() {
+    const chunks = [];
+    for await (const chunk of this) {
+      chunks.push(chunk);
+    }
+    return {
+      meta: this.meta,
+      chunks,
+      summary: this.summary,
+    };
+  }
+
+  [Symbol.asyncIterator]() {
+    return {
+      next: () => {
+        if (this._queue.length > 0) {
+          return Promise.resolve({ value: this._queue.shift(), done: false });
+        }
+        if (this._error) {
+          const err = this._error;
+          this._error = null;
+          return Promise.reject(err);
+        }
+        if (this._ended) {
+          return Promise.resolve({ value: undefined, done: true });
+        }
+        return new Promise((resolve, reject) => {
+          this._waiters.push({ resolve, reject });
+        });
+      },
+    };
+  }
+}
 
 class Client {
   constructor(url, options = {}) {
@@ -39,15 +138,13 @@ class Client {
       reconnectMaxDelay: 30000,
       pingInterval: 30000,
       connectTimeout: 5000,
-      // 2 = request AL/2 (v2 frames, 16-byte header) during HELLO; the server
-      // may negotiate down to v1. 1 = force the v1 protocol (10-byte header).
       protocolVersion: 2,
+      autoResubscribe: true,
       ...options,
     };
     this.pending = new PendingRequests(this.options.timeout);
+    this._streams = new Map();
     this._msgId = 0;
-    // Protocol version negotiated during the HELLO/HELLO_ACK exchange.
-    // 1 = v1 frames (10-byte header), 2 = v2 frames (16-byte header).
     this._protocol = 1;
     this._connected = false;
     this._connecting = false;
@@ -67,30 +164,26 @@ class Client {
       threshold: 1024,
     };
     this._serverClosing = false;
+    this._circuitBreaker = options.circuitBreaker?.enabled
+      ? new CircuitBreaker(options.circuitBreaker)
+      : options.circuitBreaker instanceof CircuitBreaker
+        ? options.circuitBreaker
+        : null;
   }
 
   _nextId() {
     return (++this._msgId) >>> 0;
   }
 
-  /**
-   * Encode a frame using the protocol version negotiated during the handshake.
-   * Before HELLO_ACK (and whenever v1 is negotiated) this produces v1 frames
-   * with a 10-byte header; after v2 negotiation it produces v2 frames with a
-   * 16-byte header (priority + routing-key aware).
-   */
-  _encode(type, flags, messageId, payload) {
-    return Frame.encode(type, flags, messageId, payload, { version: this._protocol });
+  _encode(type, flags, messageId, payload, frameOptions = {}) {
+    return Frame.encode(type, flags, messageId, payload, {
+      version: this._protocol,
+      ...frameOptions,
+    });
   }
 
-  /**
-   * Decide the session protocol version from a HELLO_ACK.
-   * Prefers the explicit `accepted_protocol` field (sent by servers running
-   * v2-capable builds); falls back to inferring from the frame version the
-   * server used to deliver the ACK (v2 decode results carry `version: 2`).
-   */
   _resolveProtocol(ackData, ackFrame) {
-    if (this.options.protocolVersion === 1) return 1; // pinned to v1 by the caller
+    if (this.options.protocolVersion === 1) return 1;
     if (ackData && ackData.accepted_protocol === 'v2') return 2;
     if (ackData && ackData.accepted_protocol === 'v1') return 1;
     return ackFrame && ackFrame.version === 2 ? 2 : 1;
@@ -136,7 +229,10 @@ class Client {
         this._reconnectAttempts = 0;
         this._serverClosing = false;
         this._startPingInterval();
-        this._doHandshake().then(resolve).catch((err) => {
+        this._doHandshake().then((ackData) => {
+          this._emit('connected', ackData);
+          resolve(ackData);
+        }).catch((err) => {
           this._connected = false;
           reject(err);
         });
@@ -160,7 +256,7 @@ class Client {
   async _doHandshake() {
     return new Promise((resolve, reject) => {
       const id = this._nextId();
-      const capabilities = ['streaming', 'pubsub'];
+      const capabilities = ['streaming', 'pubsub', 'priority', 'routing-key'];
       if (this._tlsEnabled) capabilities.push('tls');
       if (this.options.compression?.enabled) capabilities.push('compression');
 
@@ -168,8 +264,6 @@ class Client {
         ? (this.options.compression.algorithm || 'zlib')
         : 'none';
 
-      // Request v2 by default; v2-capable servers answer with
-      // accepted_protocol: 'v2' and switch both directions to 16-byte frames.
       const requestedVersion = this.options.protocolVersion === 1 ? 'AL/1.1' : 'AL/2';
 
       const payload = Serializer.encode({
@@ -178,9 +272,6 @@ class Client {
         capabilities,
         compression: clientAlgorithm,
       });
-      // HELLO is always framed with the v1 header (10 bytes) so that older
-      // servers can parse it; the negotiated version applies to every frame
-      // exchanged after HELLO_ACK.
       const frame = Frame.encode(HELLO, 0, id, payload);
 
       const timeout = setTimeout(() => {
@@ -191,14 +282,13 @@ class Client {
       this.pending.add(id, (data) => {
         clearTimeout(timeout);
         this.sessionId = data.session_id;
-        // Store negotiated compression algorithm
         const negotiated = data.compression || 'none';
         this._compression.enabled = negotiated !== 'none';
         this._compression.algorithm = negotiated;
         this._compression.level = this.options.compression?.level ?? 6;
         this._compression.threshold = this.options.compression?.threshold ?? 1024;
         resolve(data);
-      }, reject);
+      }, reject, 0);
 
       if (this.socket && !this.socket.destroyed) {
         this.socket.write(frame);
@@ -209,15 +299,10 @@ class Client {
     });
   }
 
-  async request(route, body = {}) {
-    if (!this._connected) throw new Error('Not connected');
-    if (!this.socket || this.socket.destroyed) throw new Error('Socket destroyed');
-
-    const id = this._nextId();
-    let payload = Serializer.encode({ route, body });
+  _prepareOutgoingPayload(rawPayload) {
+    let payload = rawPayload;
     let flags = 0;
 
-    // Compress if enabled and above threshold
     if (this._compression.enabled) {
       const { data, compressed } = compression.compress(
         payload,
@@ -229,12 +314,159 @@ class Client {
       flags = compression.setCompressedFlag(flags, compressed);
     }
 
-    const frame = this._encode(REQUEST, flags, id, payload);
+    return { payload, flags };
+  }
+
+  async request(route, body = {}, options = {}) {
+    const exec = () => this._sendRequestOnce(route, body, options);
+
+    const runWithBreaker = () => (
+      this._circuitBreaker
+        ? this._circuitBreaker.execute(exec)
+        : exec()
+    );
+
+    const retryConfig = options.retry || this.options.retry;
+    if (retryConfig && (retryConfig.attempts ?? 1) > 1) {
+      return withRetry(runWithBreaker, {
+        ...retryConfig,
+        signal: options.signal,
+      });
+    }
+
+    return runWithBreaker();
+  }
+
+  _sendRequestOnce(route, body = {}, options = {}) {
+    if (!this._connected) return Promise.reject(new Error('Not connected'));
+    if (!this.socket || this.socket.destroyed) return Promise.reject(new Error('Socket destroyed'));
+    if (options.signal?.aborted) {
+      const err = new Error('Request aborted');
+      err.name = 'AbortError';
+      err.code = 'ABORT_ERR';
+      return Promise.reject(err);
+    }
+
+    const id = this._nextId();
+    const requestEnvelope = options.headers
+      ? { route, body, headers: options.headers }
+      : { route, body };
+    const { payload, flags } = this._prepareOutgoingPayload(Serializer.encode(requestEnvelope));
+
+    const frameType = options.routeRequest ? ROUTE_REQUEST : REQUEST;
+    const frameOpts = {};
+    if (this._protocol === 2) {
+      if (options.priority !== undefined) frameOpts.priority = options.priority;
+      if (options.routingKey !== undefined) frameOpts.routingKey = options.routingKey;
+    }
+
+    const frame = this._encode(frameType, flags, id, payload, frameOpts);
+    const timeoutMs = options.timeout !== undefined ? options.timeout : this.options.timeout;
 
     return new Promise((resolve, reject) => {
-      this.pending.add(id, resolve, reject);
+      let onAbort = null;
+      const cleanupAbort = () => {
+        if (options.signal && onAbort) {
+          options.signal.removeEventListener('abort', onAbort);
+        }
+      };
+
+      this.pending.add(
+        id,
+        (data) => {
+          cleanupAbort();
+          resolve(data);
+        },
+        (err) => {
+          cleanupAbort();
+          reject(err);
+        },
+        timeoutMs
+      );
+
+      if (options.signal) {
+        onAbort = () => {
+          const abortErr = new Error('Request aborted');
+          abortErr.name = 'AbortError';
+          abortErr.code = 'ABORT_ERR';
+          this.pending.reject(id, abortErr);
+        };
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
       this.socket.write(frame);
     });
+  }
+
+  stream(route, body = {}, options = {}) {
+    if (!this._connected) throw new Error('Not connected');
+    if (!this.socket || this.socket.destroyed) throw new Error('Socket destroyed');
+
+    const id = this._nextId();
+    const stream = new AfterLinkClientStream(id, (streamId) => {
+      this._streams.delete(streamId);
+    });
+    this._streams.set(id, stream);
+
+    const requestEnvelope = options.headers
+      ? { route, body, headers: options.headers }
+      : { route, body };
+    const { payload, flags } = this._prepareOutgoingPayload(Serializer.encode(requestEnvelope));
+    const frameType = options.routeRequest ? ROUTE_REQUEST : REQUEST;
+    const frameOpts = {};
+    if (this._protocol === 2) {
+      if (options.priority !== undefined) frameOpts.priority = options.priority;
+      if (options.routingKey !== undefined) frameOpts.routingKey = options.routingKey;
+    }
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        stream.cancel(new Error('Stream aborted'));
+        return stream;
+      }
+      options.signal.addEventListener('abort', () => stream.cancel(new Error('Stream aborted')), { once: true });
+    }
+
+    this.socket.write(this._encode(frameType, flags, id, payload, frameOpts));
+    return stream;
+  }
+
+  openStream(route, body = {}, options = {}) {
+    if (!this._connected) throw new Error('Not connected');
+    if (!this.socket || this.socket.destroyed) throw new Error('Socket destroyed');
+
+    const id = this._nextId();
+    const startEnvelope = options.headers
+      ? { route, body, headers: options.headers }
+      : { route, body };
+    const { payload, flags } = this._prepareOutgoingPayload(Serializer.encode(startEnvelope));
+    const frameOpts = this._protocol === 2
+      ? { priority: options.priority, routingKey: options.routingKey }
+      : {};
+    this.socket.write(this._encode(STREAM_START, flags, id, payload, frameOpts));
+
+    const timeoutMs = options.timeout !== undefined ? options.timeout : this.options.timeout;
+    const responsePromise = new Promise((resolve, reject) => {
+      this.pending.add(id, resolve, reject, timeoutMs);
+    });
+
+    let seq = 0;
+    let ended = false;
+    return {
+      write: (chunk) => {
+        if (ended) throw new Error('Stream already ended');
+        seq++;
+        const chunkData = this._prepareOutgoingPayload(Serializer.encode({ seq, chunk }));
+        this.socket.write(this._encode(STREAM_DATA, chunkData.flags, id, chunkData.payload));
+      },
+      end: () => {
+        if (ended) return;
+        ended = true;
+        const endData = this._prepareOutgoingPayload(Serializer.encode({ totalChunks: seq }));
+        this.socket.write(this._encode(STREAM_END, endData.flags, id, endData.payload));
+      },
+      waitForResponse: () => responsePromise,
+    };
   }
 
   async subscribe(topic, handler) {
@@ -242,20 +474,7 @@ class Client {
     if (typeof handler !== 'function') throw new TypeError('Handler must be a function');
 
     const id = this._nextId();
-    let payload = Serializer.encode({ topic });
-    let flags = 0;
-
-    if (this._compression.enabled) {
-      const { data, compressed } = compression.compress(
-        payload,
-        this._compression.algorithm,
-        this._compression.level,
-        this._compression.threshold
-      );
-      payload = data;
-      flags = compression.setCompressedFlag(flags, compressed);
-    }
-
+    const { payload, flags } = this._prepareOutgoingPayload(Serializer.encode({ topic }));
     const frame = this._encode(SUBSCRIBE, flags, id, payload);
 
     if (!this._handlers.has(topic)) {
@@ -275,20 +494,7 @@ class Client {
     this._handlers.delete(topic);
 
     const id = this._nextId();
-    let payload = Serializer.encode({ topic });
-    let flags = 0;
-
-    if (this._compression.enabled) {
-      const { data, compressed } = compression.compress(
-        payload,
-        this._compression.algorithm,
-        this._compression.level,
-        this._compression.threshold
-      );
-      payload = data;
-      flags = compression.setCompressedFlag(flags, compressed);
-    }
-
+    const { payload, flags } = this._prepareOutgoingPayload(Serializer.encode({ topic }));
     const frame = this._encode(UNSUBSCRIBE, flags, id, payload);
     this.socket.write(frame);
   }
@@ -296,20 +502,7 @@ class Client {
   publish(topic, data) {
     if (!this._connected) throw new Error('Not connected');
 
-    let payload = Serializer.encode({ topic, data });
-    let flags = 0;
-
-    if (this._compression.enabled) {
-      const { data: compressedData, compressed } = compression.compress(
-        payload,
-        this._compression.algorithm,
-        this._compression.level,
-        this._compression.threshold
-      );
-      payload = compressedData;
-      flags = compression.setCompressedFlag(flags, compressed);
-    }
-
+    const { payload, flags } = this._prepareOutgoingPayload(Serializer.encode({ topic, data }));
     const frame = this._encode(PUBLISH, flags, 0, payload);
     this.socket.write(frame);
   }
@@ -320,7 +513,11 @@ class Client {
     if (!this._connected && !this._connecting) return;
 
     this._stopPingInterval();
-    this.pending.clear();
+    this.pending.clear(new Error('Client disconnected'));
+    for (const stream of this._streams.values()) {
+      stream._onError(new Error('Client disconnected'));
+    }
+    this._streams.clear();
 
     return new Promise((resolve) => {
       if (!this.socket || this.socket.destroyed) {
@@ -373,7 +570,6 @@ class Client {
   _handleFrame(frame) {
     const { type, messageId, payload, flags } = frame;
 
-    // Decompress incoming frames if compressed flag is set
     let decodedPayload = payload;
     if (compression.isCompressed(flags)) {
       try {
@@ -383,7 +579,14 @@ class Client {
           this._compression.algorithm
         );
       } catch (err) {
-        this.pending.reject(messageId, new DecompressionFailedError(`Failed to decompress: ${err.message}`));
+        const decErr = new DecompressionFailedError(`Failed to decompress: ${err.message}`);
+        if (this._streams.has(messageId)) {
+          const stream = this._streams.get(messageId);
+          this._streams.delete(messageId);
+          stream._onError(decErr);
+        } else {
+          this.pending.reject(messageId, decErr);
+        }
         return;
       }
     }
@@ -392,17 +595,72 @@ class Client {
       case RESPONSE: {
         try {
           const data = Serializer.decode(decodedPayload);
-          this.pending.resolve(messageId, data.body || data);
+          const body = data.body !== undefined ? data.body : data;
+          if (this._streams.has(messageId)) {
+            const stream = this._streams.get(messageId);
+            this._streams.delete(messageId);
+            stream._onStart({ singleResponse: true });
+            stream._onData(body, { seq: 1, chunk: body });
+            stream._onEnd({ totalChunks: 1, summary: null });
+          } else {
+            this.pending.resolve(messageId, body);
+          }
         } catch (err) {
           this.pending.reject(messageId, new Error(`Failed to decode response: ${err.message}`));
+        }
+        break;
+      }
+      case STREAM_START: {
+        const stream = this._streams.get(messageId);
+        if (stream) {
+          try {
+            const meta = Serializer.decode(decodedPayload);
+            stream._onStart(meta);
+          } catch (err) {
+            this._streams.delete(messageId);
+            stream._onError(err);
+          }
+        }
+        break;
+      }
+      case STREAM_DATA: {
+        const stream = this._streams.get(messageId);
+        if (stream) {
+          try {
+            const data = Serializer.decode(decodedPayload);
+            stream._onData(data.chunk !== undefined ? data.chunk : data, data);
+          } catch (err) {
+            this._streams.delete(messageId);
+            stream._onError(err);
+          }
+        }
+        break;
+      }
+      case STREAM_END: {
+        const stream = this._streams.get(messageId);
+        if (stream) {
+          this._streams.delete(messageId);
+          try {
+            const summary = decodedPayload.length > 0 ? Serializer.decode(decodedPayload) : null;
+            stream._onEnd(summary);
+          } catch {
+            stream._onEnd(null);
+          }
+        }
+        break;
+      }
+      case PRIORITY_ACK: {
+        try {
+          const ack = Serializer.decode(decodedPayload);
+          this._emit('priority-ack', ack);
+        } catch {
+          // Ignore malformed ack
         }
         break;
       }
       case HELLO_ACK: {
         try {
           const data = Serializer.decode(decodedPayload);
-          // Set the negotiated protocol BEFORE resolving the handshake
-          // promise so callers can immediately use the right framing.
           this._protocol = this._resolveProtocol(data, frame);
           this.pending.resolve(messageId, data);
         } catch (err) {
@@ -412,7 +670,13 @@ class Client {
       }
       case ERROR: {
         const err = fromFramePayload(decodedPayload, messageId);
-        this.pending.reject(messageId, err);
+        if (this._streams.has(messageId)) {
+          const stream = this._streams.get(messageId);
+          this._streams.delete(messageId);
+          stream._onError(err);
+        } else {
+          this.pending.reject(messageId, err);
+        }
         break;
       }
       case PUBLISH: {
@@ -455,7 +719,6 @@ class Client {
         try {
           const data = Serializer.decode(decodedPayload);
           this._emit('server-closing', data);
-          // Stop sending new requests
           this._serverClosing = true;
         } catch {
           // Ignore malformed frames
@@ -488,11 +751,16 @@ class Client {
   }
 
   _onDisconnect() {
+    const wasGraceful = this._serverClosing;
     this._connected = false;
     this._connecting = false;
     this._stopPingInterval();
-    this.pending.clear();
-    this._emit('disconnected');
+    this.pending.clear(new Error('Connection closed'));
+    for (const stream of this._streams.values()) {
+      stream._onError(new Error('Connection closed'));
+    }
+    this._streams.clear();
+    this._emit('disconnected', { graceful: wasGraceful });
 
     if (this.options.autoReconnect && this._reconnectAttempts < this.options.maxReconnectAttempts) {
       this._scheduleReconnect();
@@ -514,6 +782,13 @@ class Client {
     this._reconnectTimer = setTimeout(async () => {
       try {
         await this.connect();
+        if (this.options.autoResubscribe && this._handlers.size > 0) {
+          for (const topic of this._handlers.keys()) {
+            const id = this._nextId();
+            const { payload, flags } = this._prepareOutgoingPayload(Serializer.encode({ topic }));
+            this.socket.write(this._encode(SUBSCRIBE, flags, id, payload));
+          }
+        }
         this._emit('reconnected');
       } catch {
         this._scheduleReconnect();
@@ -533,7 +808,8 @@ class Client {
     this._connecting = false;
     this._stopPingInterval();
     this._clearReconnect();
-    this.pending.clear();
+    this.pending.clear(new Error('Client cleaned up'));
+    this._streams.clear();
     this.socket = null;
     this._buffer = Buffer.alloc(0);
   }
@@ -543,6 +819,7 @@ class Client {
       this._eventListeners.set(event, new Set());
     }
     this._eventListeners.get(event).add(listener);
+    return this;
   }
 
   off(event, listener) {
@@ -550,6 +827,7 @@ class Client {
     if (listeners) {
       listeners.delete(listener);
     }
+    return this;
   }
 
   _emit(event, data) {
@@ -569,16 +847,20 @@ class Client {
     return this._connected;
   }
 
+  getInflightCount() {
+    return this.pending.size() + this._streams.size;
+  }
+
   getSessionId() {
     return this.sessionId;
   }
 
-  /**
-   * @returns {1|2} The protocol version negotiated with the server.
-   *   2 = v2 frames (16-byte header), 1 = v1 frames (10-byte header).
-   */
   getProtocolVersion() {
     return this._protocol;
+  }
+
+  getCircuitBreakerState() {
+    return this._circuitBreaker ? this._circuitBreaker.getState() : null;
   }
 
   isTLS() {
@@ -587,3 +869,4 @@ class Client {
 }
 
 module.exports = Client;
+module.exports.AfterLinkClientStream = AfterLinkClientStream;

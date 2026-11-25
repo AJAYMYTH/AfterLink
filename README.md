@@ -159,7 +159,9 @@ It is faster, simpler, and more developer-friendly than HTTP for modern real-tim
 | **`@afterlink/server`** | Server SDK (TCP, routing, pub/sub, health, WS bridge) | [npm](https://www.npmjs.com/package/@afterlink/server) |
 | **`@afterlink/client`** | Client SDK (auto-reconnect, subscriptions, TLS) | [npm](https://www.npmjs.com/package/@afterlink/client) |
 | **`@afterlink/browser`** | Browser SDK (WebSocket transport, auto-reconnect) | [npm](https://www.npmjs.com/package/@afterlink/browser) |
-| **`@afterlink/cli`** | CLI tool (ping, call, inspect, monitor, upgrade) | [npm](https://www.npmjs.com/package/@afterlink/cli) |
+| **`@afterlink/cli`** | CLI tool (init, dev, doctor, mcp, ping, call, inspect, monitor, upgrade) | [npm](https://www.npmjs.com/package/@afterlink/cli) |
+| **`@afterlink/app`** | Production application framework (modular routes, typed config, RBAC guards, DI, API contracts, typed RPC client) | [npm](https://www.npmjs.com/package/@afterlink/app) |
+| **`@afterlink/mcp`** | Production MCP SDK (AL/2 binary, Stdio, Streamable HTTP transports, bridge, and Dev MCP Server) | [npm](https://www.npmjs.com/package/@afterlink/mcp) |
 | **`@afterlink/ai-assistant`** | 🤖 Offline RAG AI assistant — answers questions about AfterLink in your terminal | [npm](https://www.npmjs.com/package/@afterlink/ai-assistant) |
 | **`@afterlink/cluster`** | Multi-process clustering orchestrator with Redis and Redis Cluster pub/sub synchronization | [npm](https://www.npmjs.com/package/@afterlink/cluster) |
 
@@ -233,10 +235,46 @@ A command-line tool for developers to ping servers, invoke routes, monitor perfo
   npm install -g @afterlink/cli
   ```
 * **Common Commands**:
+  - **Scaffold Production App**: `afterlink init my-service --template microservice` (or `realtime`, `mcp-server`, `clustered`)
+  - **Hot-Reload Dev Runner**: `afterlink dev src/index.js`
+  - **Diagnostics**: `afterlink doctor tcp://localhost:4000 --json`
+  - **MCP Dev / Bridge**: `afterlink mcp dev` or `afterlink mcp bridge tcp://localhost:4000`
   - **Ping Server**: `afterlink ping tcp://localhost:4000`
   - **Call a Route**: `afterlink call users/get --payload '{"id": 1}' --url tcp://localhost:4000`
   - **Monitor Traffic**: `afterlink monitor tcp://localhost:4000`
   - **Inspect Server Stats**: `afterlink inspect tcp://localhost:4000`
+
+### 3b. 🧩 `@afterlink/app` — Production Application Framework
+Build modular, contract-validated AfterLink applications with typed configuration, dependency injection, RBAC guards, and typed RPC client proxies.
+
+```javascript
+const { z } = require('zod');
+const { createApp, createModule, defineConfig, defineRoute, createTypedClient } = require('@afterlink/app');
+
+const config = defineConfig({ PORT: { type: 'integer', default: 4000 } });
+const users = createModule({ prefix: 'users' }).route('get', defineRoute({
+  input: z.object({ id: z.number().int().positive() }),
+  output: z.object({ id: z.number(), name: z.string() }),
+  handler: async (ctx) => ({ id: ctx.input.id, name: 'Ada' }),
+}));
+
+const app = createApp({ name: 'users-svc', config, server: { port: config.PORT, metrics: { enabled: true } } }).module(users);
+await app.start();
+```
+
+### 3c. 🤖 `@afterlink/mcp` — Production MCP SDK & Developer MCP Server
+Build production Model Context Protocol (MCP) servers and clients over AfterLink AL/2 binary framing, Stdio, or Streamable HTTP — or launch the built-in Developer MCP Server.
+
+```javascript
+const { z } = require('zod');
+const { McpServer, AfterLinkMcpServerTransport } = require('@afterlink/mcp');
+
+const mcp = new McpServer({ name: 'orders-mcp', version: '1.0.0', metrics: { enabled: true } });
+mcp.tool('orders/get', { inputSchema: z.object({ id: z.number() }) }, async ({ id }) => ({ id, status: 'paid' }));
+
+const transport = new AfterLinkMcpServerTransport(mcp, { serverOptions: { port: 4000 } });
+await transport.listen();
+```
 
 ### 4. 🤖 `@afterlink/ai-assistant` — Offline RAG AI Assistant
 An offline, RAG-powered AI assistant that answers questions about AfterLink directly from your terminal.
@@ -812,8 +850,10 @@ AfterLink/
 │   │   └── types/          # TypeScript definitions
 │   ├── browser/            # Browser SDK (WebSocket transport)
 │   │   └── types/          # TypeScript definitions
-│   ├── cli/                # CLI tool (ping, call, inspect, monitor, upgrade)
+│   ├── cli/                # CLI tool (init, dev, doctor, mcp, ping, call, inspect, monitor, upgrade)
 │   │   └── types/          # TypeScript definitions
+│   ├── app/                # Production application framework (modules, DI, config, typed client)
+│   ├── mcp/                # Production MCP SDK + Dev MCP Server (AL/2, Stdio, HTTP)
 │   ├── cluster/            # Multi-process clustering with Redis / Redis Cluster
 │   ├── afterlink/          # Umbrella meta-package (`afterlink`)
 │   └── ai-assistant/       # Offline RAG AI assistant (100% local)

@@ -1,14 +1,21 @@
 const {
   Frame,
-  FrameTypes: { HELLO, HELLO_ACK, ERROR, PING, PONG, REQUEST },
+  FrameTypes: {
+    HELLO,
+    HELLO_ACK,
+    ERROR,
+    PING,
+    PONG,
+    REQUEST,
+    ROUTE_REQUEST,
+    STREAM_START,
+    RESPONSE,
+    STREAM_END,
+  },
   Serializer,
   compression,
   errors: {
-    AuthRequiredError,
     AuthFailedError,
-    DecompressionFailedError,
-    MalformedPayloadError,
-    fromError,
   },
 } = require('@ajaymyth/core');
 const FrameAccumulator = require('./FrameAccumulator');
@@ -19,6 +26,7 @@ class Connection {
     this.router = router;
     this.session = null;
     this.options = options;
+    this.logger = options.logger || null;
     this._id = `conn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     this._closed = false;
 
@@ -33,8 +41,10 @@ class Connection {
     // Rate limiting bucket (attached by server if enabled)
     this._rateBucket = null;
 
-    // Active request tracking for graceful shutdown
+    // Active request tracking for graceful shutdown and cancellation
     this._activeRequests = new Set();
+    this._abortControllers = new Map();
+    this._incomingStreams = new Map();
 
     try {
       this.accumulator = new FrameAccumulator(this._handleFrame.bind(this));
@@ -78,11 +88,9 @@ class Connection {
     if (frame.type === HELLO && !this.session) {
       this._handleHandshake(frame);
     } else if (frame.type === PING && this.session) {
-      // Respond to PING with PONG
       const pongPayload = frame.payload.length > 0 ? frame.payload : Serializer.encode({ timestamp: Date.now() });
       this.send(PONG, 0, frame.messageId, pongPayload);
     } else if (this.session) {
-      // Decompress incoming frame if compressed
       if (compression.isCompressed(frame.flags)) {
         try {
           frame.payload = compression.decompress(
@@ -90,14 +98,13 @@ class Connection {
             true,
             this._compression.algorithm
           );
-        } catch (err) {
+        } catch {
           this.sendError('DECOMPRESSION_FAILED', 'Failed to decompress payload');
           return;
         }
       }
 
-      // Track active requests for graceful shutdown
-      if (frame.type === REQUEST) {
+      if (frame.type === REQUEST || frame.type === ROUTE_REQUEST || frame.type === STREAM_START) {
         this._activeRequests.add(frame.messageId);
       }
 
@@ -111,28 +118,20 @@ class Connection {
     }
   }
 
-  // FIX (Problems 2, 3, 4): _handleHandshake is now async so it can properly
-  // await _validateAuth before constructing the session. This prevents a race
-  // condition where the JWT promise resolves after session creation, which
-  // caused session.user to always be null.
   async _handleHandshake(frame) {
     try {
       const data = Serializer.decode(frame.payload);
       const sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-      // FIX (Problem 4): await the auth validation so the JWT payload is
-      // available before we build this.session below.
       if (this.options.auth && data.auth) {
         await this._validateAuth(data.auth);
       }
 
-      // Negotiate compression
       const serverCompression = this.options.compression || {};
       const clientAlgorithm = data.compression || 'none';
       const serverEnabled = serverCompression.enabled !== false;
       const serverAlgorithm = serverCompression.algorithm || 'zlib';
 
-      // Use client's preferred algorithm if server supports it
       let agreedAlgorithm = 'none';
       if (serverEnabled && clientAlgorithm !== 'none') {
         if (clientAlgorithm === serverAlgorithm || clientAlgorithm === 'brotli') {
@@ -157,8 +156,6 @@ class Connection {
         connectedAt: new Date().toISOString(),
         remoteAddress: this.getRemoteAddress(),
         compression: agreedAlgorithm,
-        // FIX (Problem 3): store the decoded JWT payload as session.user so
-        // authenticated routes can access req.session.user.
         user: this._jwtPayload || null,
       };
 
@@ -166,7 +163,7 @@ class Connection {
         session_id: sessionId,
         server_version: this.session.protocol === 2 ? 'AL/2' : 'AL/1.1',
         accepted_protocol: this.session.protocol === 2 ? 'v2' : 'v1',
-        capabilities: ['streaming', 'pubsub', 'compression', 'rate-limit'],
+        capabilities: ['streaming', 'pubsub', 'compression', 'rate-limit', 'priority', 'routing-key'],
         compression: agreedAlgorithm,
         rateLimit: this.options.rateLimit?.enabled
           ? {
@@ -186,23 +183,13 @@ class Connection {
     }
   }
 
-  // FIX (Problem 2): _validateAuth is now async and uses dynamic import('jose')
-  // instead of require('jose'). jose v6+ is an ESM-only package — synchronous
-  // CJS require() crashes with ERR_REQUIRE_ESM (or ReferenceError: TextEncoder
-  // is not defined on older Node). Dynamic import() works correctly in both
-  // CJS and ESM contexts.
-  //
-  // FIX (Problem 3): the decoded payload is stored on this._jwtPayload so
-  // _handleHandshake can attach it to session.user after awaiting this method.
   async _validateAuth(token) {
     if (this.options.auth?.type === 'jwt' && this.options.auth.secret) {
-      // Dynamic import works for ESM-only packages inside a CJS module.
       const { jwtVerify } = await import('jose');
       const { payload } = await jwtVerify(
         token,
         new TextEncoder().encode(this.options.auth.secret)
       );
-      // Store decoded payload so _handleHandshake can attach it to session.user.
       this._jwtPayload = payload;
       return payload;
     }
@@ -211,7 +198,6 @@ class Connection {
   send(type, flags, messageId, payload) {
     if (this._closed || this.socket.destroyed) return;
     try {
-      // Compress payload if enabled and above threshold
       let finalPayload = payload;
       let finalFlags = flags;
       if (this._compression.enabled && this.session) {
@@ -230,9 +216,7 @@ class Connection {
       });
       this.socket.write(frame);
 
-      // Track response sent - remove from active requests
-      const { RESPONSE, ERROR } = require('@ajaymyth/core').FrameTypes;
-      if (type === RESPONSE || type === ERROR) {
+      if (type === RESPONSE || type === ERROR || type === STREAM_END) {
         this._activeRequests.delete(messageId);
       }
     } catch (err) {
@@ -251,12 +235,24 @@ class Connection {
   }
 
   _onError(err) {
-    if (err.code === 'ECONNRESET' || err.code === 'EPIPE') return;
-    console.error(`[AfterLink] Connection ${this._id} error:`, err.message);
+    if (err.code === 'ECONNRESET' || err.code === 'EPIPE' || err.code === 'ECONNABORTED') return;
+    if (this.logger) {
+      this.logger.error(`Connection ${this._id} error: ${err.message}`, { connectionId: this._id });
+    } else {
+      console.error(`[AfterLink] Connection ${this._id} error:`, err.message);
+    }
   }
 
   _onClose() {
     this._closed = true;
+    for (const controller of this._abortControllers.values()) {
+      controller.abort(new Error('Client disconnected'));
+    }
+    this._abortControllers.clear();
+    for (const stream of this._incomingStreams.values()) {
+      stream.fail(new Error('Client disconnected'));
+    }
+    this._incomingStreams.clear();
     this.router.onDisconnect(this);
   }
 

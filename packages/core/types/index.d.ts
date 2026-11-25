@@ -177,6 +177,16 @@ export class TcpClient {
   emit(event: string, ...args: unknown[]): boolean;
 }
 
+// ─── Schema Utilities ──────────────────────────────────────────────────────
+
+export const schema: {
+  isZodSchema(candidate: unknown): boolean;
+  isPlainJsonSchema(candidate: unknown): boolean;
+  toJsonSchema(candidate: unknown): Record<string, unknown>;
+  validateSchema<T = unknown>(candidate: unknown, value: unknown, requestId?: string | number): T;
+  validateJsonSchemaValue(jsonSchema: Record<string, unknown>, value: unknown, path?: string): Array<{ path: string; message: string }>;
+};
+
 // ─── Exports ───────────────────────────────────────────────────────────────
 
 export { Frame as default };

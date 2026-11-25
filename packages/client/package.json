@@ -34,6 +34,7 @@
     "@ajaymyth/core": "workspace:*"
   },
   "devDependencies": {
+    "@ajaymyth/server": "workspace:*",
     "vitest": "^2.1.0"
   }
 }

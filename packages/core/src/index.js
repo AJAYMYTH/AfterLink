@@ -6,6 +6,7 @@ const Serializer = require('./Serializer');
 const compression = require('./codec/compression');
 const errors = require('./errors');
 const TcpClient = require('./TcpClient');
+const schema = require('./schema');
 
 module.exports = {
   Frame,
@@ -16,4 +17,5 @@ module.exports = {
   compression,
   errors,
   TcpClient,
+  schema,
 };

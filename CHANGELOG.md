@@ -10,6 +10,12 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ## [Unreleased]
 
 ### Added
+- **Production MCP SDK & Dev MCP Server (`@afterlink/mcp`)**: added `McpServer`, `McpClient`, `StdioMcpTransport`, `HttpMcpTransport` (Streamable HTTP + SSE), `AfterLinkMcpServerTransport` (binary AL/2 + streaming tool calls + Pub/Sub notifications), `StdioToAfterLinkBridge`, `fromAfterLinkServer()`, and `createDevMcpServer()` (`afterlink_inspect_project`, `afterlink_probe_server`, `afterlink_call_route`, `afterlink_generate_snippet`, `afterlink_diagnose_error`).
+- **Production Application Framework (`@afterlink/app`)**: added `createApp`, `createModule`, `defineRoute`, `defineConfig` (with secret redaction), `requireAuth`/`requireRoles` RBAC guards, contract introspection (`getContract()`), TypeScript codegen (`generateClientTypes()`), and `createTypedClient()`.
+- **Core Schema Compiler (`@afterlink/core`)**: added zero-dependency `schema` utilities (`toJsonSchema`, `validateSchema`, `isZodSchema`, `isPlainJsonSchema`).
+- **Server Runtime & Streaming (`@afterlink/server`)**: wired `MetricsRegistry` (`/metrics`), `TracingManager` (with non-blocking OTLP HTTP export & `req.traceId` propagation), `StructuredLogger` (pretty/JSON with secret redaction), `res.stream()` (`STREAM_START`/`STREAM_DATA`/`STREAM_END`), incoming client streams (`server.onStream()`), AL/2 `ROUTE_REQUEST`/`PRIORITY_ACK`/`priority`/`routingKey`, per-route timeouts (`req.signal` abort), RBAC roles, and output validation.
+- **Client Streaming & Resilience (`@afterlink/client`)**: added `client.stream()`, `client.openStream()`, AL/2 `priority`/`routingKey`/`headers`/`signal`/`retry` request options, `CircuitBreaker`, `withRetry`, and `ClientPool`.
+- **CLI Scaffolding & Diagnostics (`@afterlink/cli`)**: added `afterlink init`, `afterlink dev`, `afterlink doctor`, and `afterlink mcp dev|bridge`.
 - **CI — PyPI trusted publishing**: added [`.github/workflows/publish-pypi.yml`](.github/workflows/publish-pypi.yml) using OIDC (`pypa/gh-action-pypi-publish`) to publish the Python SDK.
 - **Docs & Project Memory**: added `AGENTS.md` (Astryx v2.0.3 design system guidance), `MEMORY.md`, and `codebase-memory-mcp` ADR; updated `README.md`, `dart/README.md`, and `docs/index.html` to reflect `v2.0.3`.
 

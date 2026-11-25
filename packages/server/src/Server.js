@@ -1,9 +1,12 @@
-const net = require('net');
 const http = require('http');
 const { createServerTransport, isTLSSocket, getTLSInfo } = require('./transport/tls');
 const { TokenBucket, createRateLimitMiddleware } = require('./middleware/rate-limit');
 const { GracefulShutdown } = require('./shutdown/graceful');
 const { handleHealthRequest } = require('./health/handler');
+const MetricsRegistry = require('./metrics/prometheus');
+const { TracingManager } = require('./tracing/otel');
+const { createTracingMiddleware } = require('./tracing/middleware');
+const { createLogger } = require('./logging/logger');
 const {
   errors: {
     TLSCertInvalidError,
@@ -19,6 +22,7 @@ class Server {
       port: 4000,
       host: '0.0.0.0',
       maxConnections: 10000,
+      requestTimeout: 0,
       compression: {
         enabled: false,
         algorithm: 'zlib',
@@ -57,10 +61,23 @@ class Server {
           origins: [],
         },
       },
+      metrics: {
+        enabled: false,
+        port: null,
+        path: '/metrics',
+        token: null,
+        labels: {},
+      },
+      tracing: {
+        enabled: false,
+        serviceName: 'afterlink-server',
+        serviceVersion: '2.0.3',
+        sampleRate: 1.0,
+        exporter: { type: 'console', endpoint: '' },
+      },
       ...config,
     };
 
-    // Merge nested configs deeply
     if (config.compression) {
       this.config.compression = { ...this.config.compression, ...config.compression };
     }
@@ -82,8 +99,27 @@ class Server {
         this.config.browser.cors = { ...this.config.browser.cors, ...config.browser.cors };
       }
     }
+    if (config.metrics) {
+      this.config.metrics = { ...this.config.metrics, ...config.metrics };
+    }
+    if (config.tracing) {
+      this.config.tracing = { ...this.config.tracing, ...config.tracing };
+      if (config.tracing.exporter) {
+        this.config.tracing.exporter = { ...this.config.tracing.exporter, ...config.tracing.exporter };
+      }
+    }
 
-    this.router = new Router();
+    this.logger = createLogger(config.logger !== undefined ? config.logger : { service: 'afterlink' });
+    this.metrics = this.config.metrics.enabled ? new MetricsRegistry(this.config.metrics.labels) : null;
+    this.tracing = this.config.tracing.enabled ? new TracingManager(this.config.tracing) : null;
+
+    this.router = new Router({
+      logger: this.logger,
+      metrics: this.metrics,
+      tracing: this.tracing,
+      defaultTimeout: this.config.requestTimeout,
+    });
+
     this.connections = new Set();
     this.transport = null;
     this._listening = false;
@@ -97,16 +133,39 @@ class Server {
     this._latencySum = 0;
     this._healthServer = null;
     this._wsServer = null;
+    this._builtInMiddlewareAttached = false;
 
-    // Initialize graceful shutdown handler
     this._shutdown = new GracefulShutdown(this, this.config.shutdown);
-
-    // Track route stats
     this._routeStats = new Map();
   }
 
-  on(route, handler, schema = null) {
-    this.router.register(route, handler, schema);
+  on(routeOrEvent, handlerOrListener, schema = null, options = {}) {
+    if (typeof routeOrEvent === 'string' && typeof handlerOrListener === 'function' && !this._eventListeners.has(routeOrEvent)) {
+      const lifecycleEvents = new Set(['listening', 'connection', 'closing', 'drained', 'closed', 'error']);
+      if (!lifecycleEvents.has(routeOrEvent)) {
+        this.router.register(routeOrEvent, handlerOrListener, schema, options);
+        this._routeStats.set(routeOrEvent, { totalCalls: 0, latencySum: 0, errorCount: 0 });
+        return this;
+      }
+    }
+
+    const event = routeOrEvent;
+    const listener = handlerOrListener;
+    if (!this._eventListeners.has(event)) {
+      this._eventListeners.set(event, new Set());
+    }
+    this._eventListeners.get(event).add(listener);
+    return this;
+  }
+
+  onStream(route, handler, schema = null, options = {}) {
+    const mergedOptions = typeof schema === 'object' && schema && typeof schema.parse !== 'function' && typeof schema.safeParse !== 'function'
+      ? { ...schema, streaming: true }
+      : { ...options, streaming: true };
+    const resolvedSchema = typeof schema?.parse === 'function' || typeof schema?.safeParse === 'function' || typeof schema === 'function'
+      ? schema
+      : null;
+    this.router.register(route, handler, resolvedSchema, mergedOptions);
     this._routeStats.set(route, { totalCalls: 0, latencySum: 0, errorCount: 0 });
     return this;
   }
@@ -121,6 +180,14 @@ class Server {
     return this;
   }
 
+  getRoutes() {
+    return this.router.getRouteDefinitions();
+  }
+
+  getMetricsText() {
+    return this.metrics ? this.metrics.getMetricsText() : '';
+  }
+
   listen(port = this.config.port) {
     return new Promise((resolve, reject) => {
       if (this._listening) {
@@ -133,27 +200,41 @@ class Server {
         return reject(err);
       }
 
-      // Auto-add rate limiting middleware if enabled
-      if (this.config.rateLimit.enabled) {
-        const rateLimitMiddleware = createRateLimitMiddleware(this.config.rateLimit);
-        if (rateLimitMiddleware) {
-          this.router.addMiddleware(rateLimitMiddleware);
+      if (!this._builtInMiddlewareAttached) {
+        this._builtInMiddlewareAttached = true;
+        if (this.tracing && this.tracing.config.enabled) {
+          this.router.middlewares.unshift(createTracingMiddleware(this.tracing));
+        }
+        if (this.config.rateLimit.enabled) {
+          const rateLimitMiddleware = createRateLimitMiddleware(this.config.rateLimit);
+          if (rateLimitMiddleware) {
+            this.router.addMiddleware(rateLimitMiddleware);
+          }
         }
       }
+
+      const startTransportAndMetrics = async () => {
+        if (this.metrics && this.config.metrics.port) {
+          await this.metrics.startServer(
+            this.config.metrics.port,
+            this.config.metrics.path || '/metrics',
+            this.config.metrics.token || null
+          );
+        }
+        this._startTransport(port, resolve, reject);
+      };
 
       const healthEnabled = this.config.health?.enabled !== false;
       const healthPort = this.config.health?.port;
 
-      // If health has a separate port, start a dedicated HTTP server
       if (healthEnabled && healthPort && healthPort !== port) {
         this._startHealthServer(healthPort, () => {
-          this._startTransport(port, resolve, reject);
+          startTransportAndMetrics().catch(reject);
         });
       } else {
-        this._startTransport(port, resolve, reject);
+        startTransportAndMetrics().catch(reject);
       }
 
-      // Start WebSocket bridge if enabled
       if (this.config.browser?.enabled) {
         this._startWsBridge();
       }
@@ -163,9 +244,10 @@ class Server {
   _startTransport(port, resolve, reject) {
     const healthEnabled = this.config.health?.enabled !== false;
     const hasSeparateHealthPort = this.config.health?.port && this.config.health.port !== port;
+    const needsHttpProbe = (healthEnabled && !hasSeparateHealthPort) || (this.metrics && !this.config.metrics.port);
 
     this.transport.on('secureConnection', (socket) => {
-      if (healthEnabled && !hasSeparateHealthPort) {
+      if (needsHttpProbe) {
         this._handleIncomingSocket(socket);
       } else {
         this._handleConnection(socket);
@@ -174,7 +256,7 @@ class Server {
 
     this.transport.on('connection', (socket) => {
       if (this._tlsEnabled) return;
-      if (healthEnabled && !hasSeparateHealthPort) {
+      if (needsHttpProbe) {
         this._handleIncomingSocket(socket);
       } else {
         this._handleConnection(socket);
@@ -187,7 +269,8 @@ class Server {
       } else if (err.code === 'ERR_TLS_CERT_ALTNAME_INVALID') {
         reject(new TLSCertInvalidError(`TLS certificate does not match hostname`));
       } else {
-        console.error('[AfterLink] Server error:', err.message);
+        this.logger.error(`Server error: ${err.message}`);
+        this._emit('error', err);
       }
     });
 
@@ -196,25 +279,37 @@ class Server {
       this._state = 'running';
       this._startTime = Date.now();
       const proto = this._tlsEnabled ? 'TLS' : 'TCP';
-      console.log(`[AfterLink] ${proto} Server listening on ${this.config.host}:${port}`);
+      const boundPort = this.transport.address()?.port ?? port;
+      this.logger.info(`${proto} Server listening on ${this.config.host}:${boundPort}`);
+      this._emit('listening');
       resolve(this);
     });
   }
 
   _handleIncomingSocket(socket) {
-    // Protocol detection: wait for first chunk to determine HTTP vs AfterLink
+    const onPreError = (err) => {
+      if (err.code === 'ECONNRESET' || err.code === 'EPIPE' || err.code === 'ECONNABORTED') return;
+      this.logger.error(`Socket error: ${err.message}`);
+    };
+    socket.on('error', onPreError);
+
     socket.once('data', (firstChunk) => {
-      // AfterLink HELLO frame type byte is 0x0F — never ASCII 'G' (0x47)
       const isHTTP = firstChunk.length >= 4 && firstChunk.slice(0, 4).toString('ascii') === 'GET ';
 
       if (isHTTP) {
-        const str = firstChunk.toString('ascii', 0, Math.min(firstChunk.length, 256));
-        if (str.includes('/__health')) {
+        const str = firstChunk.toString('ascii', 0, Math.min(firstChunk.length, 512));
+        const healthPath = this.config.health?.path || '/__health';
+        const metricsPath = this.config.metrics?.path || '/metrics';
+
+        if (this.config.health?.enabled !== false && str.includes(healthPath)) {
           return this._handleHealthSocket(socket, firstChunk);
+        }
+        if (this.metrics && str.includes(metricsPath)) {
+          return this._handleMetricsSocket(socket, firstChunk);
         }
       }
 
-      // Normal AfterLink TCP handshake — prepend the first chunk
+      socket.off('error', onPreError);
       this._handleConnection(socket, firstChunk);
     });
   }
@@ -224,8 +319,38 @@ class Server {
     handleHealthRequest(socket, firstChunk, this, this.config.health, this._state);
   }
 
+  _handleMetricsSocket(socket, firstChunk) {
+    const token = this.config.metrics?.token;
+    if (token) {
+      const str = firstChunk.toString('ascii', 0, Math.min(firstChunk.length, 2048));
+      const match = str.match(/authorization:\s*Bearer\s+(\S+)/i);
+      if (!match || match[1] !== token) {
+        const body = 'Unauthorized';
+        socket.write(
+          `HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`
+        );
+        socket.end();
+        return;
+      }
+    }
+
+    const body = this.metrics.getMetricsText();
+    const bodyBuf = Buffer.from(body, 'utf8');
+    const head =
+      `HTTP/1.1 200 OK\r\n` +
+      `Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n` +
+      `Content-Length: ${bodyBuf.length}\r\n` +
+      `Cache-Control: no-cache\r\n` +
+      `Connection: close\r\n\r\n`;
+    socket.write(Buffer.concat([Buffer.from(head, 'ascii'), bodyBuf]));
+    socket.end();
+  }
+
   _handleConnection(socket, firstChunk = null) {
     if (this.connections.size >= this.config.maxConnections) {
+      if (this.metrics) {
+        this.metrics.recordRefusedConnection('max_connections');
+      }
       socket.destroy();
       return;
     }
@@ -237,44 +362,89 @@ class Server {
       auth: this.config.auth,
       compression: this.config.compression,
       rateLimit: this.config.rateLimit,
+      logger: this.logger,
     });
 
-    // If we already read the first chunk, push it to the accumulator
     if (firstChunk) {
       conn.accumulator.push(firstChunk);
     }
 
-    // Attach rate bucket if rate limiting is enabled
     if (this.config.rateLimit.enabled) {
       const { requestsPerSecond, burstSize } = this.config.rateLimit;
       conn._rateBucket = new TokenBucket(burstSize, requestsPerSecond / 1000);
     }
 
-    // Attach TLS info if available
+    const transportName = isTLSSocket(socket) ? 'tls' : 'tcp';
     if (isTLSSocket(socket)) {
       conn.tlsInfo = getTLSInfo(socket);
     }
 
     this.connections.add(conn);
-    socket.on('close', () => this.connections.delete(conn));
+    if (this.metrics) {
+      this.metrics.recordConnection(transportName, 1);
+    }
 
-    // Track request stats via router hook
-    conn._onRequestComplete = (route, latencyMs, isError) => {
-      this._totalRequests++;
-      this._latencySum += latencyMs;
-      if (isError) this._totalErrors++;
+    this._emit('connection', {
+      remoteAddress: socket.remoteAddress || 'unknown',
+      remotePort: socket.remotePort || 0,
+      transport: transportName,
+      sessionId: conn.getId(),
+    });
 
-      const stats = this._routeStats.get(route);
-      if (stats) {
-        stats.totalCalls++;
-        stats.latencySum += latencyMs;
-        if (isError) stats.errorCount++;
+    socket.on('close', () => {
+      this.connections.delete(conn);
+      if (this.metrics) {
+        this.metrics.recordConnection(transportName, -1);
       }
+    });
+
+    conn._onRequestComplete = (route, latencyMs, isError, errorCode = '') => {
+      this._recordRequestMetrics(route, latencyMs, isError, errorCode);
     };
+  }
+
+  _recordRequestMetrics(route, latencyMs, isError, errorCode = '') {
+    this._totalRequests++;
+    this._latencySum += latencyMs;
+    if (isError) this._totalErrors++;
+
+    const stats = this._routeStats.get(route);
+    if (stats) {
+      stats.totalCalls++;
+      stats.latencySum += latencyMs;
+      if (isError) stats.errorCount++;
+    }
+
+    if (this.metrics) {
+      this.metrics.recordRequest(
+        route || 'unknown',
+        latencyMs / 1000,
+        isError ? 'error' : 'success',
+        errorCode
+      );
+    }
   }
 
   _startHealthServer(port, callback) {
     this._healthServer = http.createServer((req, res) => {
+      const path = req.url.split('?')[0];
+      const metricsPath = this.config.metrics?.path || '/metrics';
+
+      if (this.metrics && !this.config.metrics.port && path === metricsPath) {
+        const metricsToken = this.config.metrics.token;
+        if (metricsToken) {
+          const authHeader = req.headers['authorization'] || '';
+          if (!authHeader.startsWith('Bearer ') || authHeader.slice(7) !== metricsToken) {
+            res.writeHead(401, { 'Content-Type': 'text/plain' });
+            res.end('Unauthorized');
+            return;
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+        res.end(this.metrics.getMetricsText());
+        return;
+      }
+
       const healthConfig = this.config.health;
 
       if (healthConfig.token) {
@@ -286,7 +456,6 @@ class Server {
         }
       }
 
-      const path = req.url.split('?')[0];
       const stats = this.getStats();
       const { computeHealthStatus, buildHealthResponse } = require('./health/status');
 
@@ -334,12 +503,12 @@ class Server {
     });
 
     this._healthServer.listen(port, this.config.host, () => {
-      console.log(`[AfterLink] Health endpoint listening on ${this.config.host}:${port}`);
+      this.logger.info(`Health endpoint listening on ${this.config.host}:${port}`);
       callback();
     });
 
     this._healthServer.on('error', (err) => {
-      console.error('[AfterLink] Health server error:', err.message);
+      this.logger.error(`Health server error: ${err.message}`);
     });
   }
 
@@ -348,7 +517,7 @@ class Server {
       const { createWsBridge } = require('./browser/ws-bridge');
       this._wsServer = createWsBridge(this, this.config.browser);
     } catch (err) {
-      console.error('[AfterLink] Failed to start WebSocket bridge:', err.message);
+      this.logger.error(`Failed to start WebSocket bridge: ${err.message}`);
     }
   }
 
@@ -387,24 +556,6 @@ class Server {
     };
   }
 
-  on(routeOrEvent, handlerOrListener, schema = null) {
-    // Check if this is route registration (handler is a function with route pattern)
-    if (typeof routeOrEvent === 'string' && typeof handlerOrListener === 'function' && !this._eventListeners.has(routeOrEvent)) {
-      this.router.register(routeOrEvent, handlerOrListener, schema);
-      this._routeStats.set(routeOrEvent, { totalCalls: 0, latencySum: 0, errorCount: 0 });
-      return this;
-    }
-
-    // Event listener
-    const event = routeOrEvent;
-    const listener = handlerOrListener;
-    if (!this._eventListeners.has(event)) {
-      this._eventListeners.set(event, new Set());
-    }
-    this._eventListeners.get(event).add(listener);
-    return this;
-  }
-
   off(event, listener) {
     const listeners = this._eventListeners.get(event);
     if (listeners) {
@@ -420,7 +571,7 @@ class Server {
         try {
           listener(data);
         } catch (err) {
-          console.error(`[AfterLink] Event listener error for '${event}':`, err.message);
+          this.logger.error(`Event listener error for '${event}': ${err.message}`);
         }
       }
     }
@@ -432,39 +583,45 @@ class Server {
     return new Promise((resolve) => {
       if (!this.transport || !this._listening) {
         this._state = 'closed';
+        if (this.metrics) {
+          this.metrics.close().then(() => resolve());
+          return;
+        }
         return resolve();
       }
 
       this._listening = false;
 
-      // Close health server if separate port
       if (this._healthServer) {
         this._healthServer.close();
       }
 
-      // Close WebSocket bridge
       if (this._wsServer) {
         this._wsServer.close();
       }
+
+      const finalizeClose = async () => {
+        if (this.metrics) {
+          await this.metrics.close();
+        }
+        this._state = 'closed';
+        this._emit('closed');
+        resolve();
+      };
 
       if (options.force) {
         for (const conn of this.connections) {
           conn.destroy();
         }
         this.transport.close(() => {
-          this._state = 'closed';
-          this._emit('closed');
-          resolve();
+          finalizeClose();
         });
         return;
       }
 
-      // Graceful shutdown
       this._shutdown.initiate().then(() => {
         this.transport.close(() => {
-          this._state = 'closed';
-          this._emit('closed');
-          resolve();
+          finalizeClose();
         });
       });
     });
@@ -492,13 +649,13 @@ class Server {
 
   handleProcessSignals() {
     process.on('SIGTERM', async () => {
-      console.log('[AfterLink] SIGTERM received — shutting down gracefully');
+      this.logger.info('SIGTERM received — shutting down gracefully');
       await this.close();
       process.exit(0);
     });
 
     process.on('SIGINT', async () => {
-      console.log('[AfterLink] SIGINT received — shutting down gracefully');
+      this.logger.info('SIGINT received — shutting down gracefully');
       await this.close();
       process.exit(0);
     });

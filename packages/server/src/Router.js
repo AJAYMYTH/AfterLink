@@ -2,35 +2,150 @@ const {
   FrameTypes: {
     REQUEST,
     RESPONSE,
+    STREAM_START,
+    STREAM_DATA,
+    STREAM_END,
     ERROR,
     SUBSCRIBE,
     UNSUBSCRIBE,
     PUBLISH,
+    ROUTE_REQUEST,
+    PRIORITY_ACK,
+    PRIORITY,
   },
   Serializer,
   errors: {
-    RouteNotFoundError,
     ValidationError,
-    InternalServerErrorError,
-    UnknownFrameTypeError,
-    MalformedPayloadError,
-    fromError,
+    RouteTimeoutError,
+    AuthRequiredError,
+    AuthInsufficientPermissionsError,
+    RateLimitError,
     AfterLinkError,
   },
+  schema: {
+    isZodSchema,
+    isPlainJsonSchema,
+    validateSchema,
+  },
 } = require('@ajaymyth/core');
+const { TokenBucket } = require('./middleware/rate-limit');
+
+function isSchemaObject(candidate) {
+  return isZodSchema(candidate) || isPlainJsonSchema(candidate);
+}
+
+class IncomingStream {
+  constructor() {
+    this._queue = [];
+    this._waiters = [];
+    this._ended = false;
+    this._error = null;
+  }
+
+  push(chunk) {
+    if (this._ended) return;
+    if (this._waiters.length > 0) {
+      const waiter = this._waiters.shift();
+      waiter.resolve({ value: chunk, done: false });
+    } else {
+      this._queue.push(chunk);
+    }
+  }
+
+  end() {
+    if (this._ended) return;
+    this._ended = true;
+    while (this._waiters.length > 0) {
+      const waiter = this._waiters.shift();
+      waiter.resolve({ value: undefined, done: true });
+    }
+  }
+
+  fail(err) {
+    if (this._ended) return;
+    this._ended = true;
+    this._error = err;
+    while (this._waiters.length > 0) {
+      const waiter = this._waiters.shift();
+      waiter.reject(err);
+    }
+  }
+
+  [Symbol.asyncIterator]() {
+    return {
+      next: () => {
+        if (this._queue.length > 0) {
+          return Promise.resolve({ value: this._queue.shift(), done: false });
+        }
+        if (this._error) {
+          const err = this._error;
+          this._error = null;
+          return Promise.reject(err);
+        }
+        if (this._ended) {
+          return Promise.resolve({ value: undefined, done: true });
+        }
+        return new Promise((resolve, reject) => {
+          this._waiters.push({ resolve, reject });
+        });
+      },
+    };
+  }
+}
 
 class Router {
-  constructor() {
+  constructor(options = {}) {
     this.routes = new Map();
     this.middlewares = [];
     this.pubSubBroker = new PubSubBroker();
+    this.logger = options.logger || null;
+    this.metrics = options.metrics || null;
+    this.tracing = options.tracing || null;
+    this.defaultTimeout = options.defaultTimeout || 0;
   }
 
-  register(route, handler, schema = null) {
+  register(route, handler, schema = null, options = {}) {
     if (typeof handler !== 'function') {
       throw new TypeError(`Handler for route '${route}' must be a function`);
     }
-    this.routes.set(route, { handler, schema });
+
+    let resolvedSchema = schema;
+    let resolvedOptions = options || {};
+    if (schema && !isSchemaObject(schema) && typeof schema === 'object' && Object.keys(resolvedOptions).length === 0) {
+      resolvedSchema = schema.inputSchema || schema.schema || null;
+      resolvedOptions = schema;
+    }
+
+    let routeBuckets = null;
+    if (resolvedOptions.rateLimit && resolvedOptions.rateLimit.enabled !== false) {
+      routeBuckets = new Map();
+    }
+
+    this.routes.set(route, {
+      handler,
+      schema: resolvedSchema,
+      options: resolvedOptions,
+      routeBuckets,
+    });
+  }
+
+  getRouteDefinitions() {
+    const definitions = [];
+    for (const [name, config] of this.routes.entries()) {
+      definitions.push({
+        name,
+        schema: config.schema || null,
+        outputSchema: config.options?.outputSchema || null,
+        description: config.options?.description || '',
+        tags: config.options?.tags || [],
+        auth: Boolean(config.options?.auth || (config.options?.roles && config.options.roles.length > 0)),
+        roles: config.options?.roles || [],
+        timeout: config.options?.timeout || this.defaultTimeout || 0,
+        streaming: Boolean(config.options?.streaming),
+        mcp: config.options?.mcp !== undefined ? config.options.mcp : null,
+      });
+    }
+    return definitions;
   }
 
   addMiddleware(middleware) {
@@ -45,7 +160,17 @@ class Router {
 
     switch (type) {
       case REQUEST:
-        await this._handleRequest(payload, messageId, connection);
+      case ROUTE_REQUEST:
+        await this._handleRequest(frame, connection);
+        break;
+      case STREAM_START:
+        await this._handleIncomingStreamStart(frame, connection);
+        break;
+      case STREAM_DATA:
+        this._handleIncomingStreamData(payload, messageId, connection);
+        break;
+      case STREAM_END:
+        this._handleIncomingStreamEnd(messageId, connection);
         break;
       case SUBSCRIBE:
         this._handleSubscribe(payload, messageId, connection);
@@ -61,63 +186,366 @@ class Router {
     }
   }
 
-  async _handleRequest(payload, messageId, connection) {
-    let route, body;
+  async _handleRequest(frame, connection) {
+    const { messageId, payload } = frame;
+    let route, body, headers;
     try {
       const decoded = Serializer.decode(payload);
       route = decoded.route;
-      body = decoded.body || {};
-    } catch (err) {
+      body = decoded.body !== undefined ? decoded.body : {};
+      headers = decoded.headers || {};
+    } catch {
       connection.sendError('MALFORMED_PAYLOAD', 'Invalid request payload', messageId);
       return;
     }
 
-    const routeConfig = this.routes.get(route);
-    if (!routeConfig) {
-      connection.sendError('ROUTE_NOT_FOUND', `Route '${route}' not found`, messageId);
+    await this.executeRequest({
+      route,
+      body,
+      headers,
+      frame,
+      session: connection.session,
+      connection,
+      sendFrame: (type, flags, msgId, outPayload) => connection.send(type, flags, msgId, outPayload),
+      sendError: (code, msg, msgId, details) => {
+        const errPayload = Serializer.encode({ code, message: msg, ...(details ? { details } : {}) });
+        connection.send(ERROR, 0, msgId, errPayload);
+      },
+      destroyConnection: () => connection.destroy(),
+      onComplete: connection._onRequestComplete,
+    });
+  }
+
+  async _handleIncomingStreamStart(frame, connection) {
+    const { messageId, payload } = frame;
+    let decoded;
+    try {
+      decoded = Serializer.decode(payload);
+    } catch {
+      connection.sendError('MALFORMED_PAYLOAD', 'Invalid stream start payload', messageId);
       return;
     }
 
-    if (routeConfig.schema) {
+    const route = decoded.route;
+    if (!route) {
+      connection.sendError('MALFORMED_PAYLOAD', 'Stream start missing route', messageId);
+      return;
+    }
+
+    if (!connection._incomingStreams) {
+      connection._incomingStreams = new Map();
+    }
+
+    const incomingStream = new IncomingStream();
+    connection._incomingStreams.set(messageId, incomingStream);
+
+    await this.executeRequest({
+      route,
+      body: decoded.body || {},
+      headers: decoded.headers || {},
+      frame,
+      stream: incomingStream,
+      session: connection.session,
+      connection,
+      sendFrame: (type, flags, msgId, outPayload) => connection.send(type, flags, msgId, outPayload),
+      sendError: (code, msg, msgId, details) => {
+        incomingStream.fail(new Error(msg));
+        connection._incomingStreams.delete(msgId);
+        const errPayload = Serializer.encode({ code, message: msg, ...(details ? { details } : {}) });
+        connection.send(ERROR, 0, msgId, errPayload);
+      },
+      destroyConnection: () => connection.destroy(),
+      onComplete: (r, latency, isErr) => {
+        connection._incomingStreams?.delete(messageId);
+        if (connection._onRequestComplete) {
+          connection._onRequestComplete(r, latency, isErr);
+        }
+      },
+    });
+  }
+
+  _handleIncomingStreamData(payload, messageId, connection) {
+    const stream = connection._incomingStreams?.get(messageId);
+    if (!stream) return;
+    try {
+      const decoded = Serializer.decode(payload);
+      stream.push(decoded.chunk !== undefined ? decoded.chunk : decoded);
+    } catch {
+      stream.fail(new Error('Malformed stream chunk'));
+      connection._incomingStreams.delete(messageId);
+    }
+  }
+
+  _handleIncomingStreamEnd(messageId, connection) {
+    const stream = connection._incomingStreams?.get(messageId);
+    if (!stream) return;
+    stream.end();
+    connection._incomingStreams.delete(messageId);
+  }
+
+  async executeRequest({
+    route,
+    body,
+    headers = {},
+    frame,
+    stream = null,
+    session,
+    connection,
+    sendFrame,
+    sendError,
+    destroyConnection,
+    onComplete,
+  }) {
+    const messageId = frame.messageId;
+    const priority = frame.priority !== undefined ? frame.priority : PRIORITY.NORMAL;
+    const routingKey = frame.routingKey || '';
+
+    if (this.metrics && frame.version === 2) {
+      const label = Object.keys(PRIORITY).find((k) => PRIORITY[k] === priority) || 'NORMAL';
+      this.metrics.recordPriority(priority, label);
+      if (routingKey) {
+        this.metrics.recordRoutingKey(routingKey);
+      }
+    }
+
+    const routeConfig = this.routes.get(route);
+    if (!routeConfig) {
+      sendError('ROUTE_NOT_FOUND', `Route '${route}' not found`, messageId);
+      if (onComplete) onComplete(route || 'unknown', 0, true, 'ROUTE_NOT_FOUND');
+      return;
+    }
+
+    const routeOpts = routeConfig.options || {};
+
+    // Emit PRIORITY_ACK on high-priority AL/2 requests if requested or priority >= HIGH
+    if (frame.version === 2 && (priority >= PRIORITY.HIGH || routeOpts.ackPriority)) {
       try {
-        routeConfig.schema.parse(body);
-      } catch (err) {
-        const validationErr = ValidationError.fromZodError(err, { requestId: messageId });
-        const errorPayload = Serializer.encode(validationErr.toJSON());
-        connection.send(ERROR, 0, messageId, errorPayload);
+        const ackPayload = Serializer.encode({
+          messageId,
+          priority,
+          routingKey,
+        });
+        sendFrame(PRIORITY_ACK, 0, messageId, ackPayload);
+      } catch {
+        // Best-effort ack
+      }
+    }
+
+    // Route-level auth / RBAC check
+    if (routeOpts.auth || (Array.isArray(routeOpts.roles) && routeOpts.roles.length > 0)) {
+      if (!session || !session.user) {
+        const authErr = new AuthRequiredError('Authentication required for this route', { requestId: messageId });
+        sendFrame(ERROR, 0, messageId, Serializer.encode(authErr.toJSON()));
+        if (onComplete) onComplete(route, 0, true, authErr.code);
+        return;
+      }
+
+      if (Array.isArray(routeOpts.roles) && routeOpts.roles.length > 0) {
+        const userRoles = Array.isArray(session.user.roles)
+          ? session.user.roles
+          : session.user.role
+            ? [session.user.role]
+            : [];
+        const allowed = routeOpts.roles.some((role) => userRoles.includes(role));
+        if (!allowed) {
+          const permErr = new AuthInsufficientPermissionsError(
+            `Required role(s): ${routeOpts.roles.join(', ')}`,
+            { requestId: messageId }
+          );
+          sendFrame(ERROR, 0, messageId, Serializer.encode(permErr.toJSON()));
+          if (onComplete) onComplete(route, 0, true, permErr.code);
+          return;
+        }
+      }
+    }
+
+    // Per-route rate limiting check
+    if (routeConfig.routeBuckets) {
+      const rlCfg = routeOpts.rateLimit;
+      const rps = rlCfg.requestsPerSecond || 20;
+      const burst = rlCfg.burstSize || rps * 2;
+      const key = session?.user?.sub || session?.id || (connection.getRemoteAddress ? connection.getRemoteAddress() : 'anon');
+      let bucket = routeConfig.routeBuckets.get(key);
+      if (!bucket) {
+        bucket = new TokenBucket(burst, rps / 1000);
+        routeConfig.routeBuckets.set(key, bucket);
+      }
+      const rlRes = bucket.consume();
+      if (!rlRes.allowed) {
+        const rlErr = RateLimitError.create({
+          retryAfter: rlRes.retryAfter,
+          limit: rps,
+          remaining: 0,
+          message: rlCfg.errorMessage || `Rate limit exceeded for route '${route}'`,
+          requestId: messageId,
+        });
+        sendFrame(ERROR, 0, messageId, Serializer.encode(rlErr.toJSON()));
+        if (onComplete) onComplete(route, 0, true, rlErr.code);
         return;
       }
     }
 
+    // Input schema validation
+    let validatedBody = body;
+    if (routeConfig.schema) {
+      try {
+        validatedBody = validateSchema(routeConfig.schema, body, messageId);
+      } catch (err) {
+        const validationErr = err instanceof AfterLinkError
+          ? err
+          : ValidationError.fromZodError(err, { requestId: messageId });
+        sendFrame(ERROR, 0, messageId, Serializer.encode(validationErr.toJSON()));
+        if (onComplete) onComplete(route, 0, true, validationErr.code);
+        return;
+      }
+    }
+
+    const abortController = new AbortController();
+    const timeoutMs = routeOpts.timeout ?? this.defaultTimeout;
+    let timeoutHandle = null;
     let responseSent = false;
-    const req = { body, session: connection.session, route, connection };
+    let streamStarted = false;
+    let streamSeq = 0;
+    let completedRecorded = false;
+    let errorCode = '';
+
+    const startTime = Date.now();
+    const finalize = (isError, errCode = '') => {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+      if (connection && connection._abortControllers) {
+        connection._abortControllers.delete(messageId);
+      }
+      if (!completedRecorded) {
+        completedRecorded = true;
+        const latencyMs = Date.now() - startTime;
+        if (onComplete) {
+          onComplete(route, latencyMs, isError, errCode);
+        }
+      }
+    };
+
+    if (connection && connection._abortControllers) {
+      connection._abortControllers.set(messageId, abortController);
+    }
+
+    const traceId = this.tracing ? this.tracing.getActiveTraceId() : null;
+    const reqLog = this.logger
+      ? this.logger.child({
+          requestId: messageId,
+          sessionId: session?.id,
+          route,
+          ...(traceId ? { traceId } : {}),
+        })
+      : null;
+
+    const req = {
+      body: validatedBody,
+      session,
+      route,
+      connection,
+      headers,
+      messageId,
+      priority,
+      routingKey,
+      signal: abortController.signal,
+      traceId,
+      log: reqLog,
+      ...(stream ? { stream } : {}),
+    };
+
     const res = {
       send: (data) => {
-        if (responseSent) return;
+        if (responseSent || streamStarted) return;
+        let finalData = data;
+        if (routeOpts.outputSchema) {
+          finalData = validateSchema(routeOpts.outputSchema, data, messageId);
+        }
         responseSent = true;
         try {
-          const responsePayload = Serializer.encode({ status: 'ok', body: data });
-          connection.send(RESPONSE, 0, messageId, responsePayload);
-        } catch (err) {
-          connection.sendError('INTERNAL_SERVER_ERROR', 'Failed to encode response', messageId);
+          const responsePayload = Serializer.encode({ status: 'ok', body: finalData });
+          sendFrame(RESPONSE, 0, messageId, responsePayload);
+          finalize(false);
+        } catch {
+          errorCode = 'INTERNAL_SERVER_ERROR';
+          sendError('INTERNAL_SERVER_ERROR', 'Failed to encode response', messageId);
+          finalize(true, errorCode);
         }
       },
       error: (code, message, details) => {
         if (responseSent) return;
         responseSent = true;
-        const errorPayload = Serializer.encode({ code, message, details });
-        connection.send(ERROR, 0, messageId, errorPayload);
+        errorCode = code || 'INTERNAL_SERVER_ERROR';
+        sendError(errorCode, message, messageId, details);
+        finalize(true, errorCode);
+      },
+      stream: (meta = {}) => {
+        if (responseSent) {
+          throw new Error('Response already sent');
+        }
+        if (!streamStarted) {
+          streamStarted = true;
+          const startPayload = Serializer.encode({ route, ...meta });
+          sendFrame(STREAM_START, 0, messageId, startPayload);
+        }
+        return {
+          write: (chunk) => {
+            if (responseSent) return;
+            const seq = ++streamSeq;
+            const dataPayload = Serializer.encode({ seq, chunk });
+            sendFrame(STREAM_DATA, 0, messageId, dataPayload);
+          },
+          end: (summary = null) => {
+            if (responseSent) return;
+            responseSent = true;
+            const endPayload = Serializer.encode({ totalChunks: streamSeq, summary });
+            sendFrame(STREAM_END, 0, messageId, endPayload);
+            finalize(false);
+          },
+          error: (code, message, details) => {
+            if (responseSent) return;
+            responseSent = true;
+            errorCode = code || 'STREAM_ERROR';
+            sendError(errorCode, message, messageId, details);
+            finalize(true, errorCode);
+          },
+          isEnded: () => responseSent,
+          get seq() {
+            return streamSeq;
+          },
+        };
       },
     };
 
-    const startTime = Date.now();
+    if (timeoutMs > 0) {
+      timeoutHandle = setTimeout(() => {
+        if (!responseSent) {
+          responseSent = true;
+          abortController.abort(new RouteTimeoutError(route, timeoutMs, { requestId: messageId }));
+          const timeoutErr = new RouteTimeoutError(route, timeoutMs, { requestId: messageId });
+          errorCode = timeoutErr.code;
+          sendFrame(ERROR, 0, messageId, Serializer.encode(timeoutErr.toJSON()));
+          finalize(true, timeoutErr.code);
+        }
+      }, timeoutMs);
+      if (timeoutHandle.unref) timeoutHandle.unref();
+    }
+
     try {
       await this._runMiddlewares(req, async () => {
-        await routeConfig.handler(req, res);
+        const result = await routeConfig.handler(req, res);
+        // Ergonomic handler return: if a handler returns a value without calling res.send/stream, send it automatically.
+        if (result !== undefined && !responseSent && !streamStarted) {
+          res.send(result);
+        }
       });
     } catch (err) {
       if (!responseSent) {
+        responseSent = true;
         if (err.code === 'RATE_LIMITED') {
+          errorCode = err.code;
           const errorPayload = Serializer.encode({
             code: err.code,
             message: err.message,
@@ -125,22 +553,26 @@ class Router {
             limit: err.limit,
             remaining: err.remaining,
           });
-          connection.send(ERROR, 0, messageId, errorPayload);
-
-          if (err.closeConnection) {
-            connection.destroy();
+          sendFrame(ERROR, 0, messageId, errorPayload);
+          finalize(true, err.code);
+          if (err.closeConnection && destroyConnection) {
+            destroyConnection();
           }
-        } else if (err instanceof AfterLinkError) {
-          const errorPayload = Serializer.encode(err.toJSON());
-          connection.send(ERROR, 0, messageId, errorPayload);
-        } else {
-          connection.sendError('INTERNAL_SERVER_ERROR', err.message, messageId);
+          return;
         }
+        if (err instanceof AfterLinkError) {
+          errorCode = err.code;
+          sendFrame(ERROR, 0, messageId, Serializer.encode(err.toJSON()));
+          finalize(true, err.code);
+          return;
+        }
+        errorCode = 'INTERNAL_SERVER_ERROR';
+        sendError('INTERNAL_SERVER_ERROR', err.message || 'Internal server error', messageId);
+        finalize(true, errorCode);
       }
     } finally {
-      const latencyMs = Date.now() - startTime;
-      if (connection._onRequestComplete) {
-        connection._onRequestComplete(route, latencyMs, !responseSent);
+      if (!streamStarted && !completedRecorded) {
+        finalize(!responseSent, errorCode);
       }
     }
   }
@@ -172,6 +604,7 @@ class Router {
     }
 
     this.pubSubBroker.subscribe(topic, connection);
+    this._syncPubSubMetrics();
     const ackPayload = Serializer.encode({ topic, sub_id: `s_${Date.now()}` });
     connection.send(RESPONSE, 0, messageId, ackPayload);
   }
@@ -186,6 +619,7 @@ class Router {
     }
 
     this.pubSubBroker.unsubscribe(topic, connection);
+    this._syncPubSubMetrics();
     const ackPayload = Serializer.encode({ topic });
     connection.send(RESPONSE, 0, messageId, ackPayload);
   }
@@ -201,14 +635,31 @@ class Router {
     }
 
     this.pubSubBroker.publish(topic, data, connection);
+    if (this.metrics && topic) {
+      this.metrics.recordPubSubMessage(topic);
+    }
   }
 
   publish(topic, data) {
     this.pubSubBroker.publishToAll(topic, data);
+    if (this.metrics && topic) {
+      this.metrics.recordPubSubMessage(topic);
+    }
   }
 
   onDisconnect(connection) {
     this.pubSubBroker.cleanupConnection(connection);
+    this._syncPubSubMetrics();
+  }
+
+  _syncPubSubMetrics() {
+    if (!this.metrics) return;
+    this.metrics.setGauge('afterlink_pubsub_topics_active', {}, this.pubSubBroker.topics.size);
+    let totalSubs = 0;
+    for (const subs of this.pubSubBroker.topics.values()) {
+      totalSubs += subs.size;
+    }
+    this.metrics.setGauge('afterlink_pubsub_subscribers_total', {}, totalSubs);
   }
 
   getRouteCount() {

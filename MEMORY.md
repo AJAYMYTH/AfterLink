@@ -28,13 +28,15 @@
 ```text
 AfterLink/
 ├── packages/
-│   ├── core/          # Protocol codec (FrameV1 10B, FrameV2 16B, 19 FrameTypes), Serializer, compression, 22 error classes, TcpClient
-│   ├── server/        # TCP/TLS Server, Connection, FrameAccumulator, Router, rate-limit, GracefulShutdown, /__health, /metrics, TracingManager, ws-bridge
-│   ├── client/        # Node.js Client (TCP/TLS, PendingRequests, auto-reconnect, AL/2 negotiation)
+│   ├── core/          # Protocol codec (FrameV1 10B, FrameV2 16B, 19 FrameTypes), Serializer, compression, schema compiler, 22 error classes, TcpClient
+│   ├── server/        # TCP/TLS Server, Connection, FrameAccumulator, Router (streaming/AL2/RBAC), rate-limit, GracefulShutdown, /__health, /metrics, TracingManager (OTLP), StructuredLogger, ws-bridge
+│   ├── client/        # Node.js Client (TCP/TLS, PendingRequests, stream/openStream, AL/2 priority/routingKey, CircuitBreaker, retries, ClientPool)
+│   ├── app/           # Production Application Framework (createApp, createModule, defineRoute, defineConfig, RBAC guards, contract/TS codegen, createTypedClient)
+│   ├── mcp/           # Production MCP SDK & Dev MCP Server (McpServer, McpClient, AL/2 + Stdio + Streamable HTTP transports, StdioToAfterLinkBridge, createDevMcpServer)
 │   ├── browser/       # BrowserClient over WebSocket bridge (esbuild dist + types)
-│   ├── cli/           # `afterlink` CLI (ping, call, monitor, inspect, upgrade)
+│   ├── cli/           # `afterlink` CLI (init, dev, doctor, mcp, ping, call, monitor, inspect, upgrade)
 │   ├── cluster/       # Multi-process ClusterManager + Redis / Redis Cluster adapter + rolling restarts
-│   ├── afterlink/     # Umbrella meta-package
+│   ├── afterlink/     # Umbrella meta-package (core, server, client, app + optional cli/browser/cluster/mcp)
 │   └── ai-assistant/  # Offline RAG CLI (`afterlink-ai`)
 ├── python/            # Async client/server, sync wrapper, protocol codec, Pydantic validation
 ├── dart/              # Pure Dart/Flutter client (conditional TCP/WS transport) + `tool/e2e_check.dart`
@@ -62,15 +64,17 @@ AfterLink/
 
 ## Development Progress
 
-- **Completed & Verified (`2026-11-26`):**
-  - Synced local `main` to `origin/main` at `1da49b4` (reconciling deletion of `AfterLink-v2.0.0-Phase3-PRD (1).md`).
-  - Verified live registries (`v2.0.3` published on npm, GitHub Packages, PyPI, and pub.dev; weekly `Benchmarks` and `CI` GitHub Actions green).
-  - Ran full workspace test suites:
-    - JS (`pnpm test`): **138/138 passed** (`core`: 75, `server`: 26, `browser`: 12, `client`: 11, `cli`: 8, `cluster`: 6).
-    - Python (`pytest`): **7/7 passed**.
-    - Dart (`dart analyze && dart test`): **0 analyzer issues, 4/4 passed**.
-  - Updated `.gitignore` to ignore local `scratch/` scripts/screenshots and unreferenced SVG drafts (`docs/assets/afterlink-architecture.svg`, `docs/assets/identity-card.svg`) without deleting them from disk.
-  - Updated `README.md`, `dart/README.md`, `CHANGELOG.md`, and `docs/index.html` to reflect `v2.0.3`+ state; indexed repository in `codebase-memory-mcp` (`C-Users-javal-Videos-AfterLink`) and stored ADR via `manage_adr`.
+- **Completed & Verified (`2026-11-26` — Phase 4 Node.js/TS Production App & MCP Ecosystem):**
+  - **Core (`packages/core`):** Added zero-dependency `schema` utilities (`toJsonSchema`, `validateSchema`, `isZodSchema`, `isPlainJsonSchema`) shared across `server`, `app`, and `mcp`.
+  - **Server (`packages/server`):** Wired `MetricsRegistry` (`/metrics` on health/main/dedicated port), `TracingManager` (real non-blocking OTLP HTTP exporter + `req.traceId` propagation), and `StructuredLogger` (pretty/JSON + secret redaction); implemented `res.stream()`, `server.onStream()`, `ROUTE_REQUEST` / `PRIORITY_ACK`, per-route timeouts (`req.signal`), RBAC (`auth`/`roles`), output validation, and pre-handshake socket `ECONNRESET` hardening; unified TCP & WS bridge execution via `Router.executeRequest`.
+  - **Client (`packages/client`):** Added `client.stream()`, `client.openStream()`, AL/2 `priority`/`routingKey`/`headers`/`signal`/`retry`, `CircuitBreaker`, `withRetry`, `autoResubscribe`, and `ClientPool`.
+  - **Application Framework (`packages/app`, `@ajaymyth/app`):** Built `createApp`, `createModule`, `defineRoute`, `defineConfig` (with secret redaction), `requireAuth`/`requireRoles`, API contract introspection (`getContract()`), TypeScript codegen (`generateClientTypes()`), and `createTypedClient`.
+  - **MCP SDK & Dev MCP (`packages/mcp`, `@ajaymyth/mcp`):** Built `McpServer` (tools/resources/URI templates/prompts, Zod/JSON-Schema, timeouts, RBAC, rate limits, progress, cancellation, OTel/Prometheus, `fromAfterLinkServer()`), `McpClient`, `AfterLinkMcpServerTransport`, `StdioMcpTransport`, `HttpMcpTransport` (Streamable HTTP + SSE), `StdioToAfterLinkBridge`, and `createDevMcpServer()`.
+  - **CLI (`packages/cli`):** Added `afterlink init`, `afterlink dev`, `afterlink doctor`, and `afterlink mcp dev|bridge`; updated `packages/afterlink` umbrella, `README.md`, and `CHANGELOG.md`.
+  - **Verification:** `pnpm -r test` passed **153/153** JS tests (`core`: 77, `server`: 28, `client`: 13, `cluster`: 6, `browser`: 12, `app`: 2, `mcp`: 4, `cli`: 11) and `pnpm changelog:check` passed.
+
+- **Previously Completed (`2026-11-26` — `v2.0.3` Baseline):**
+  - Synced local `main` to `origin/main` at `1da49b4`; verified live registries (`v2.0.3`), Python (`pytest`: **7/7**), and Dart (`dart analyze && dart test`: **4/4**).
 
 ---
 
@@ -104,8 +108,9 @@ AfterLink/
 
 ## Pending Tasks
 
-- [ ] Review and commit (or push) the new `v2.0.3`+ documentation, `.gitignore`, and `MEMORY.md` updates on `main`.
-- [ ] Decide on next feature/milestone beyond `v2.0.3` (e.g., Phase 4 / `v2.1.0`, updating `docs/errors.md` / `docs/health.md` / `docs/js/main.js` versions, or running `examples/web-demo/smoke-test.js` after doc changes).
+- [x] **Node.js/TS Phase 1 Complete:** Production MCP SDK + Dev MCP Server (`@ajaymyth/mcp`), Typed App Framework (`@ajaymyth/app`), Server/Client observability/streaming/resilience wiring, and CLI `init`/`dev`/`doctor`/`mcp`.
+- [ ] Review `git diff` and commit/push all new packages, enhancements, and documentation updates on `main`.
+- [ ] **Follow-up (Phase 2):** Python SDK (`python/afterlink`) parity for MCP & app framework, and optionally refresh `examples/web-demo` / `docs/index.html` for `v2.1.0`.
 
 ---
 

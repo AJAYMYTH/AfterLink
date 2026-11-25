@@ -1,5 +1,19 @@
+const core = require('@ajaymyth/core');
+const server = require('@ajaymyth/server');
+const client = require('@ajaymyth/client');
+const app = require('@ajaymyth/app');
+
+let mcp = {};
+try {
+  mcp = require('@ajaymyth/mcp');
+} catch {
+  // Optional dependency
+}
+
 module.exports = {
-  ...require('@ajaymyth/core'),
-  ...require('@ajaymyth/server'),
-  ...require('@ajaymyth/client'),
+  ...core,
+  ...server,
+  ...client,
+  ...app,
+  ...mcp,
 };
