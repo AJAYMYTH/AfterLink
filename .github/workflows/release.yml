@@ -36,7 +36,7 @@ jobs:
             echo "::error::Expected afterlink@latest to be 2.1.0. Found $latest."
             exit 1
           fi
-          npx --yes --package=npm@11.21.0 -- npm dist-tag add afterlink@2.0.3 latest --registry=https://registry.npmjs.org/
+          npx --yes --package=npm@10.9.9 -- npm dist-tag add afterlink@2.0.3 latest --registry=https://registry.npmjs.org/
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
   publish:
