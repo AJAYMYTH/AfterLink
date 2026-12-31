@@ -9,6 +9,10 @@ on:
         description: 'Restore afterlink@latest to 2.0.3 after the incomplete 2.1.0 publication'
         type: boolean
         default: false
+      promote_verified_latest:
+        description: 'Promote the verified AfterLink 2.1.0 npm release to latest'
+        type: boolean
+        default: false
       only:
         description: 'Optional pnpm --filter selector for a partial publish (e.g. "afterlink")'
         required: false
@@ -19,8 +23,8 @@ permissions:
   id-token: write
 
 jobs:
-  restore-latest:
-    if: inputs.restore_previous_latest == true
+  update-latest:
+    if: inputs.restore_previous_latest == true || inputs.promote_verified_latest == true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -28,19 +32,38 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Restore the previous working npm version
+      - name: Update the afterlink latest tag
         shell: bash
         run: |
-          latest=$(npm view afterlink dist-tags.latest --registry=https://registry.npmjs.org/)
-          if [[ "$latest" != 2.1.0 ]]; then
-            echo "::error::Expected afterlink@latest to be 2.1.0. Found $latest."
+          if [[ "$RESTORE_LATEST" == true && "$PROMOTE_LATEST" == true ]]; then
+            echo "::error::Select only one latest-tag operation."
             exit 1
           fi
-          npx --yes --package=npm@10.9.9 -- npm dist-tag add afterlink@2.0.3 latest --registry=https://registry.npmjs.org/
+          if [[ "$PROMOTE_LATEST" == true ]]; then
+            expected=2.0.3
+            target=2.1.0
+            for name in ai-assistant app browser cli client cluster core mcp server; do
+              [[ "$(npm view "@afterlink/$name@$target" version --registry=https://registry.npmjs.org/)" == "$target" ]]
+            done
+          else
+            expected=2.1.0
+            target=2.0.3
+          fi
+          latest=$(npm view afterlink dist-tags.latest --registry=https://registry.npmjs.org/)
+          if [[ "$latest" == "$target" ]]; then
+            exit 0
+          fi
+          if [[ "$latest" != "$expected" ]]; then
+            echo "::error::Expected afterlink@latest to be $expected. Found $latest."
+            exit 1
+          fi
+          npx --yes --package=npm@10.9.9 -- npm dist-tag add "afterlink@$target" latest --registry=https://registry.npmjs.org/
         env:
+          RESTORE_LATEST: ${{ inputs.restore_previous_latest }}
+          PROMOTE_LATEST: ${{ inputs.promote_verified_latest }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
   publish:
-    if: inputs.restore_previous_latest != true
+    if: inputs.restore_previous_latest != true && inputs.promote_verified_latest != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
