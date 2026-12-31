@@ -12,6 +12,19 @@ npx afterlink --help
 
 ## Commands
 
+### `init` — Start a private Node.js service
+
+```bash
+npm exec --yes --package=@afterlink/cli@2.1.0 -- afterlink init jobs --template private-service
+cd jobs
+npm install
+npm run demo
+```
+
+The 2.1 starter uses verified TLS and shows a job response and a server-published completion event. Follow the [private deployment guide](./private-deployment.md) to connect the worker and API on a private network or test the candidate before npm publication.
+
+For `afterlinks://` diagnostics and MCP bridges using a private CA, set `NODE_EXTRA_CA_CERTS` to the trusted CA's PEM file before starting the CLI.
+
 ### `ping` — Test server connectivity
 
 Measures round-trip latency by sending PING frames and timing PONG responses.

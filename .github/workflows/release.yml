@@ -44,35 +44,46 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level=high
+
+      - name: Build the browser bundle
+        run: pnpm --filter @ajaymyth/browser build
+
+      - name: Test public npm artifacts and the private starter
+        run: pnpm test:npm-release
+
       - name: Prep npm release by restoring @afterlink scope and removing root .npmrc
         run: |
           node scripts/prepare-npm-publish.js
           rm -f .npmrc
 
-      - name: Diagnose npm OIDC trusted publishing
-        continue-on-error: true
-        run: |
-          echo "npm: $(npm --version) / pnpm: $(pnpm --version) / node: $(node --version)"
-          ID_TOKEN=$(curl -s -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=npm:registry.npmjs.org" | python3 -c "import sys, json; print(json.load(sys.stdin).get('value', ''))")
-          echo "id_token length: ${#ID_TOKEN}"
-          echo "== OIDC token claims =="
-          python3 -c "import base64, json, sys; t = sys.argv[1].split('.')[1]; print(json.dumps(json.loads(base64.urlsafe_b64decode(t + '=' * (-len(t) % 4))), indent=2))" "$ID_TOKEN"
-          echo "== registry token-exchange probe (one per package) =="
-          for pkg in afterlink @afterlink/ai-assistant @afterlink/browser @afterlink/cli @afterlink/client @afterlink/cluster @afterlink/core @afterlink/server; do
-            ESC=$(printf '%s' "$pkg" | sed 's|/|%2f|')
-            CODE=$(curl -s -o /tmp/exchange_body -w '%{http_code}' -X POST -H "Authorization: Bearer $ID_TOKEN" -H "Accept: application/json" "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/$ESC")
-            echo "exchange $pkg -> HTTP $CODE :: $(head -c 300 /tmp/exchange_body)"
-          done
-
       - name: Publish packages
+        shell: bash
         run: |
-          FILTER=""
-          if [ -n "${{ inputs.only }}" ]; then
-            FILTER="--filter ${{ inputs.only }}"
+          args=()
+          if [[ -n "$PUBLISH_ONLY" ]]; then
+            args+=(--filter "$PUBLISH_ONLY")
+          else
+            # The first version of a new package needs an npm publishing credential.
+            missing_packages=$(node -e '
+              Promise.all(["@afterlink/app", "@afterlink/mcp"].map(async name => {
+                const response = await fetch("https://registry.npmjs.org/" + encodeURIComponent(name));
+                if (response.status === 404) return name;
+                if (!response.ok) throw new Error("npm registry returned " + response.status);
+              })).then(names => console.log(names.filter(Boolean).join(" "))).catch(error => {
+                console.error(error.message);
+                process.exitCode = 1;
+              });
+            ')
+            if [[ -n "$missing_packages" ]] && ! npm whoami --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+              echo "::error::A valid npm publishing token is required for the first versions of: $missing_packages"
+              exit 1
+            fi
           fi
-          echo "pnpm $FILTER -r publish"
-          pnpm $FILTER -r publish --access public --no-git-checks --provenance --registry=https://registry.npmjs.org
+          pnpm "${args[@]}" -r publish --access public --no-git-checks --provenance --registry=https://registry.npmjs.org
         env:
+          PUBLISH_ONLY: ${{ inputs.only }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
 

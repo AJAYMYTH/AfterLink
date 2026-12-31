@@ -3,6 +3,7 @@ const path = require('path');
 const { preprocessQuery } = require('./preprocess');
 const { CrossEncoderReranker } = require('./reranker');
 const { calibrateConfidence, addContext, getCleanTopic } = require('./utils');
+const { loadVectorIndex, saveVectorIndex } = require('./vector-index');
 
 // Resolve the root data paths
 const ROOT_DIR = path.resolve(__dirname, '../../..');
@@ -10,22 +11,14 @@ const DATA_DIR = path.join(ROOT_DIR, 'data');
 const FAISS_DIR = path.join(DATA_DIR, 'afterlink_index');
 const DOCUMENTS_FILE = path.join(DATA_DIR, 'documents.json');
 
-let pipeline;
-let env;
-let FAISS;
-
-// Custom Embeddings wrapper for LangChain and Transformers.js
 class XenovaEmbeddings {
-  constructor(pipelineInstance) {
-    this.pipeline = pipelineInstance;
+  constructor(pipeline) {
+    this.pipeline = pipeline;
   }
 
   async embedDocuments(texts) {
     const embeddings = [];
-    for (const text of texts) {
-      const emb = await this.embedQuery(text);
-      embeddings.push(emb);
-    }
+    for (const text of texts) embeddings.push(await this.embedQuery(text));
     return embeddings;
   }
 
@@ -136,20 +129,10 @@ class AfterLinkRAG {
   async initialize() {
     if (this.initialized) return;
 
-    // Dynamically load peer dependencies
-    const transformers = await import('@xenova/transformers');
-    pipeline = transformers.pipeline;
-    env = transformers.env;
-
-    // Load LangChain FAISS
-    const langchainFaiss = await import('@langchain/community/vectorstores/faiss');
-    FAISS = langchainFaiss.FaissStore;
-
-    // Use default local cache paths and environment configurations
-
     // Initialize all-MiniLM-L6-v2 embedding model
     try {
-      this.embeddingModel = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2');
+      const { pipeline } = await import('@huggingface/transformers');
+      this.embeddingModel = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', { dtype: 'q8' });
       this.embeddingsWrapper = new XenovaEmbeddings(this.embeddingModel);
     } catch (err) {
       console.error(`[AI-RAG] Failed to load embedding model: ${err.message}`);
@@ -168,13 +151,14 @@ class AfterLinkRAG {
     }
 
     // Load FAISS index if exists
-    if (fs.existsSync(path.join(FAISS_DIR, 'args.json'))) {
-      try {
-        this.vectorStore = await FAISS.load(FAISS_DIR, this.embeddingsWrapper);
-      } catch (err) {
-        console.error(`[AI-RAG] Error loading FAISS store: ${err.message}. Recreating...`);
-        this.vectorStore = null;
+    try {
+      this.vectorStore = await loadVectorIndex(FAISS_DIR);
+      if (this.vectorStore) {
+        this.documents = this.vectorStore.documents;
+        this.bm25 = new BM25(this.documents);
       }
+    } catch (err) {
+      console.error(`[AI-RAG] Error loading FAISS store: ${err.message}`);
     }
 
     this.initialized = true;
@@ -206,53 +190,25 @@ class AfterLinkRAG {
       };
     });
 
-    // Update internal documents state (idempotent: replace matching ids)
+    // Keep document labels stable when replacing existing documents.
+    const documentsById = new Map(this.documents.map(doc => [doc.id, doc]));
     for (const parsed of parsedDocs) {
-      const idx = this.documents.findIndex(d => d.id === parsed.id);
-      if (idx !== -1) {
-        this.documents[idx] = parsed;
-      } else {
-        this.documents.push(parsed);
-      }
+      documentsById.set(parsed.id, parsed);
     }
-
-    // Rebuild BM25
-    this.bm25 = new BM25(this.documents);
-
-    // Save documents.json
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(DOCUMENTS_FILE, JSON.stringify(this.documents, null, 2), 'utf-8');
-
-    // Rebuild FAISS index
-    const langchainDocs = this.documents.map(d => ({
-      pageContent: `${d.title}\n${d.content}`,
-      metadata: {
-        id: d.id,
-        title: d.title,
-        category: d.metadata.category,
-        version: d.metadata.version,
-        difficulty: d.metadata.difficulty
-      }
-    }));
-
+    const documents = [...documentsById.values()];
     try {
-      const batchSize = 25;
-      let vectorStore = null;
-
-      for (let i = 0; i < langchainDocs.length; i += batchSize) {
-        const batch = langchainDocs.slice(i, i + batchSize);
-        if (!vectorStore) {
-          vectorStore = await FAISS.fromDocuments(batch, this.embeddingsWrapper);
-        } else {
-          await vectorStore.addDocuments(batch);
-        }
+      const { IndexFlatL2 } = require('faiss-node');
+      let index;
+      for (const doc of documents) {
+        const vector = await this.embeddingsWrapper.embedQuery(`${doc.title}\n${doc.content}`);
+        index ??= new IndexFlatL2(vector.length);
+        index.add(vector);
       }
-
-      this.vectorStore = vectorStore;
-      
-      // Save FAISS index
-      fs.mkdirSync(FAISS_DIR, { recursive: true });
-      await this.vectorStore.save(FAISS_DIR);
+      await saveVectorIndex(FAISS_DIR, index, documents);
+      this.vectorStore = { index, documents };
+      this.documents = documents;
+      this.bm25 = new BM25(documents);
+      fs.writeFileSync(DOCUMENTS_FILE, JSON.stringify(documents, null, 2), 'utf8');
     } catch (err) {
       console.error(`[AI-RAG] Failed to index FAISS: ${err.message}`);
       throw err;
@@ -265,20 +221,12 @@ class AfterLinkRAG {
   async hybridSearch(query, queryEmbedding, filterOptions = {}) {
     // 1. Run Semantic FAISS similarity search
     let faissResults = [];
-    if (this.vectorStore) {
-      const rawFaiss = await this.vectorStore.similaritySearchVectorWithScore(queryEmbedding, 40);
-      faissResults = rawFaiss.map(([doc, score]) => ({
-        doc: {
-          id: doc.metadata.id,
-          title: doc.metadata.title,
-          content: doc.pageContent.substring(doc.metadata.title.length + 1), // strip off the prepended title
-          metadata: {
-            category: doc.metadata.category,
-            version: doc.metadata.version,
-            difficulty: doc.metadata.difficulty
-          }
-        },
-        score: score, // Langchain FAISS returns L2 distance
+    if (this.vectorStore?.index.ntotal()) {
+      const { index, documents } = this.vectorStore;
+      const { labels, distances } = index.search(queryEmbedding, Math.min(40, index.ntotal()));
+      faissResults = labels.map((label, position) => ({
+        doc: documents[label],
+        score: distances[position],
         isDistance: true
       }));
     }

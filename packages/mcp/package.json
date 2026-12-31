@@ -1,6 +1,6 @@
 {
   "name": "@ajaymyth/mcp",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "description": "Production Model Context Protocol (MCP) SDK and Developer MCP Server for AfterLink — AL/2 binary, Stdio, and Streamable HTTP transports",
   "main": "src/index.js",
   "types": "types/index.d.ts",

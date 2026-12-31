@@ -53,7 +53,6 @@ async function runDoctor({ cwd = process.cwd(), url = null, tls = false, auth = 
       connectTimeout: timeout,
       timeout,
       auth,
-      tls: parsed.protocol === 'afterlinks:' ? { rejectUnauthorized: false } : undefined,
     });
     const start = Date.now();
     try {

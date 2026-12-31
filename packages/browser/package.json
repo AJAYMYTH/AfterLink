@@ -1,6 +1,6 @@
 {
   "name": "@ajaymyth/browser",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "description": "AfterLink Browser Client - WebSocket transport for browser environments",
   "main": "src/index.js",
   "types": "types/index.d.ts",
@@ -37,7 +37,7 @@
     "@ajaymyth/server": "workspace:*",
     "esbuild": "^0.24.0",
     "vitest": "^2.1.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "browser": {
     "net": false,

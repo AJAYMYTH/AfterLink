@@ -4,12 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AfterLink — Fast Binary Protocol for Node.js | npm</title>
-  <meta name="description" content="AfterLink is a custom 10-byte binary protocol for Node.js — 76% faster than WebSocket, with built-in pub/sub, schema validation, CLI tools, and browser support. npm install afterlink.">
+  <meta name="description" content="AfterLink connects Node.js services with persistent binary connections, request and response, pub/sub, and schema validation. npm install afterlink.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><line x1='50' y1='25' x2='25' y2='75' stroke='%2300d4ff' stroke-width='4' opacity='0.6' stroke-dasharray='8 8'><animate attributeName='stroke-dashoffset' values='16;0' dur='1.2s' repeatCount='indefinite'/></line><line x1='50' y1='25' x2='75' y2='75' stroke='%2300d4ff' stroke-width='4' opacity='0.6' stroke-dasharray='8 8'><animate attributeName='stroke-dashoffset' values='16;0' dur='1.2s' repeatCount='indefinite'/></line><line x1='25' y1='75' x2='75' y2='75' stroke='%2310b981' stroke-width='4' opacity='0.6' stroke-dasharray='8 8'><animate attributeName='stroke-dashoffset' values='16;0' dur='1.2s' repeatCount='indefinite'/></line><circle cx='50' cy='25' r='11' fill='%2300d4ff'><animate attributeName='r' values='9;13;9' dur='2s' repeatCount='indefinite'/></circle><circle cx='25' cy='75' r='11' fill='%238b5cf6'><animate attributeName='r' values='9;13;9' dur='2s' begin='0.6s' repeatCount='indefinite'/></circle><circle cx='75' cy='75' r='11' fill='%2310b981'><animate attributeName='r' values='9;13;9' dur='2s' begin='1.2s' repeatCount='indefinite'/></circle></svg>">
   <meta name="google-site-verification" content="AfuugFW9AU9tYWrWM7Q7iw8INevgx6Op66__C9ahc7E" />
   <link rel="canonical" href="https://afterlinkdocs.vercel.app/">
   <meta property="og:title" content="AfterLink — Fast Binary Protocol for Node.js | npm" />
-  <meta property="og:description" content="AfterLink is a custom 10-byte binary protocol for Node.js — 76% faster than WebSocket, with built-in pub/sub, schema validation, CLI tools, and browser support." />
+  <meta property="og:description" content="AfterLink connects Node.js services with persistent binary connections, request and response, pub/sub, and schema validation." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://afterlinkdocs.vercel.app/" />
   <meta property="og:image" content="https://afterlinkdocs.vercel.app/assets/og-image.png" />
@@ -17,7 +17,7 @@
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="AfterLink — Fast Binary Protocol for Node.js | npm" />
-  <meta name="twitter:description" content="10-byte binary frame. &lt;1ms latency. 30K+ msg/sec. npm install afterlink." />
+  <meta name="twitter:description" content="Request and response, live pub/sub, and schema validation for Node.js services." />
   <meta name="twitter:image" content="https://afterlinkdocs.vercel.app/assets/og-image.png" />
   <link rel="stylesheet" href="css/style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -28,7 +28,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "AfterLink",
-    "description": "A custom 10-byte binary protocol for real-time messaging. Faster than HTTP, simpler than gRPC.",
+    "description": "A binary protocol with requests and live events on one persistent connection.",
     "url": "https://afterlinkdocs.vercel.app",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Node.js 20+",
@@ -61,7 +61,7 @@
         "name": "What is AfterLink?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "AfterLink is a custom application-layer binary protocol for Node.js that replaces HTTP, WebSockets, and gRPC with a single unified protocol using a 10-byte frame header."
+          "text": "AfterLink is a binary protocol for Node.js services with request and response, live events, and schema validation."
         }
       },
       {
@@ -69,7 +69,7 @@
         "name": "How fast is AfterLink compared to WebSocket?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "AfterLink processes 30,167 messages/sec at 0.033ms average latency — 76.9% faster than WebSocket and 190.4% faster than Socket.IO."
+          "text": "Throughput and latency depend on the workload. The protocol benchmark guide documents the sequential localhost test and a separate protected TLS workload."
         }
       },
       {
@@ -148,7 +148,7 @@
           <span>Binary Protocol for Node.js</span>
           <span class="gradient-text" id="typewriter"></span><span class="typewriter-cursor"></span>
         </h1>
-        <p class="hero-description">A custom application-layer binary protocol designed to be faster, simpler, and more developer-friendly than HTTP. Persistent connections, real-time pub/sub, and automatic validation — all in a <strong>10-byte binary frame</strong>.</p>
+        <p class="hero-description">A binary protocol for Node.js services. Send requests and live events over one persistent connection, with schema validation and a <strong>10-byte binary frame</strong>.</p>
         <div class="hero-install">
           <div class="install-command" id="heroInstall">
             <span class="install-prompt">$</span>
@@ -199,8 +199,8 @@
       <div class="container">
         <div class="section-header">
           <span class="section-badge">Features</span>
-          <h2 class="section-title">Replace HTTP, WebSockets, and gRPC with <span class="gradient-text">one protocol</span></h2>
-          <p class="section-description">AfterLink is 76% faster than WebSocket, with 90% less overhead — built-in pub/sub, schema validation, CLI tools, and browser support.</p>
+          <h2 class="section-title">Connect your services with <span class="gradient-text">one protocol</span></h2>
+          <p class="section-description">AfterLink includes pub/sub, schema validation, command-line tools, and a browser client.</p>
         </div>
         <div class="features-grid">
           <div class="feature-card fade-in">
@@ -208,7 +208,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
             </div>
             <h3>Binary Protocol</h3>
-            <p>10-byte frame header with MessagePack serialization. 90% smaller than HTTP headers.</p>
+            <p>AfterLink uses MessagePack payloads and a binary frame header.</p>
           </div>
           <div class="feature-card fade-in">
             <div class="feature-icon" aria-label="Request Response">
@@ -316,13 +316,13 @@
         <div class="section-header">
           <span class="section-badge">Performance</span>
           <h2 class="section-title">30,167 msg/sec at <span class="gradient-text">0.033ms latency</span></h2>
-          <p class="section-description">Real benchmarks against WebSocket and Socket.IO. Node.js v24.14.1, 10,000 iterations.</p>
+          <p class="section-description">One historical localhost request and response run on Node.js v24.14.1 with 10,000 sequential operations.</p>
         </div>
         <div class="benchmark-grid">
           <div class="benchmark-card fade-in"><div class="benchmark-value">30,167</div><div class="benchmark-label">AfterLink msg/sec</div></div>
           <div class="benchmark-card fade-in"><div class="benchmark-value">0.033ms</div><div class="benchmark-label">Avg latency (AfterLink)</div></div>
-          <div class="benchmark-card fade-in"><div class="benchmark-value">76.9%</div><div class="benchmark-label">Faster than WebSocket</div></div>
-          <div class="benchmark-card fade-in"><div class="benchmark-value">190.4%</div><div class="benchmark-label">Faster than Socket.IO</div></div>
+          <div class="benchmark-card fade-in"><div class="benchmark-value">0.028ms</div><div class="benchmark-label">P50 latency (AfterLink)</div></div>
+          <div class="benchmark-card fade-in"><div class="benchmark-value">0.122ms</div><div class="benchmark-label">P99 latency (AfterLink)</div></div>
         </div>
         <div class="bar-chart">
           <h3 style="text-align:center;font-family:var(--font-display);margin-bottom:24px;">Throughput Comparison (msg/sec)</h3>
@@ -336,7 +336,7 @@
           <div class="bar-item"><span class="bar-label">WebSocket (ws)</span><div class="bar-track"><div class="bar-fill ws" data-width="55.1%"></div></div><span class="bar-value">0.199</span></div>
           <div class="bar-item"><span class="bar-label">Socket.IO</span><div class="bar-track"><div class="bar-fill http" data-width="100%"></div></div><span class="bar-value">0.362</span></div>
         </div>
-        <p style="text-align:center;margin-top:32px;opacity:0.7;font-size:14px;">See <a href="https://github.com/AJAYMYTH/AfterLink/blob/main/BENCHMARKS.md" target="_blank" style="color:var(--accent);">BENCHMARKS.md</a> for full methodology and payload-size breakdown.</p>
+        <p style="text-align:center;margin-top:32px;opacity:0.7;font-size:14px;">See <a href="https://github.com/AJAYMYTH/AfterLink/blob/main/docs/protocol-benchmarks.md" target="_blank" style="color:var(--accent);">Protocol benchmarks</a> for the test commands, payload sizes, and protected TLS measurements.</p>
       </div>
     </section>
 

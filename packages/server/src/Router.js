@@ -29,9 +29,16 @@ const {
   },
 } = require('@ajaymyth/core');
 const { TokenBucket } = require('./middleware/rate-limit');
+const { isRoleList } = require('./private-deployment');
 
 function isSchemaObject(candidate) {
   return isZodSchema(candidate) || isPlainJsonSchema(candidate);
+}
+
+function hasAnyRole(session, allowedRoles) {
+  const user = session?.user;
+  const roles = Array.isArray(user?.roles) ? user.roles : [user?.role];
+  return allowedRoles.some((role) => roles.includes(role));
 }
 
 class IncomingStream {
@@ -102,6 +109,7 @@ class Router {
     this.metrics = options.metrics || null;
     this.tracing = options.tracing || null;
     this.defaultTimeout = options.defaultTimeout || 0;
+    this.protectedTopics = options.protectedTopics || null;
   }
 
   register(route, handler, schema = null, options = {}) {
@@ -114,6 +122,18 @@ class Router {
     if (schema && !isSchemaObject(schema) && typeof schema === 'object' && Object.keys(resolvedOptions).length === 0) {
       resolvedSchema = schema.inputSchema || schema.schema || null;
       resolvedOptions = schema;
+    }
+    if (this.protectedTopics) {
+      if (!isRoleList(resolvedOptions.roles)) {
+        throw new TypeError(`Protected route '${route}' requires one or more caller roles`);
+      }
+      if (resolvedOptions.streaming ||
+          (resolvedOptions.timeout !== undefined &&
+            (!Number.isInteger(resolvedOptions.timeout) || resolvedOptions.timeout <= 0 ||
+              resolvedOptions.timeout > this.defaultTimeout))) {
+        throw new TypeError(`Protected route '${route}' requires a bounded request timeout and no streaming`);
+      }
+      resolvedOptions = { ...resolvedOptions, roles: [...resolvedOptions.roles] };
     }
 
     let routeBuckets = null;
@@ -179,7 +199,11 @@ class Router {
         this._handleUnsubscribe(payload, messageId, connection);
         break;
       case PUBLISH:
-        this._handlePublish(payload, connection);
+        if (this.protectedTopics) {
+          connection.sendError('AUTH_INSUFFICIENT_PERMISSIONS', 'Only the server can publish events', messageId);
+        } else {
+          this._handlePublish(payload, connection);
+        }
         break;
       default:
         connection.sendError('UNKNOWN_FRAME_TYPE', `Unexpected frame type: 0x${type.toString(16)}`, messageId);
@@ -341,12 +365,7 @@ class Router {
       }
 
       if (Array.isArray(routeOpts.roles) && routeOpts.roles.length > 0) {
-        const userRoles = Array.isArray(session.user.roles)
-          ? session.user.roles
-          : session.user.role
-            ? [session.user.role]
-            : [];
-        const allowed = routeOpts.roles.some((role) => userRoles.includes(role));
+        const allowed = hasAnyRole(session, routeOpts.roles);
         if (!allowed) {
           const permErr = new AuthInsufficientPermissionsError(
             `Required role(s): ${routeOpts.roles.join(', ')}`,
@@ -603,6 +622,11 @@ class Router {
       return;
     }
 
+    if (this.protectedTopics && !hasAnyRole(connection.session, this.protectedTopics.get(topic) || [])) {
+      connection.sendError('AUTH_INSUFFICIENT_PERMISSIONS', 'Subscription is not permitted', messageId);
+      return;
+    }
+
     this.pubSubBroker.subscribe(topic, connection);
     this._syncPubSubMetrics();
     const ackPayload = Serializer.encode({ topic, sub_id: `s_${Date.now()}` });
@@ -641,6 +665,9 @@ class Router {
   }
 
   publish(topic, data) {
+    if (this.protectedTopics && !this.protectedTopics.has(topic)) {
+      throw new TypeError('Declare the protected topic before publishing');
+    }
     this.pubSubBroker.publishToAll(topic, data);
     if (this.metrics && topic) {
       this.metrics.recordPubSubMessage(topic);

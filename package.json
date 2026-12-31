@@ -1,6 +1,6 @@
 {
   "name": "afterlink-workspace",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "description": "AfterLink Communication Protocol: For Reliable and Fast communication",
   "private": true,
   "workspaces": [
@@ -17,6 +17,7 @@
     "test:cluster": "pnpm --filter @ajaymyth/cluster test",
     "test:app": "pnpm --filter @ajaymyth/app test",
     "test:mcp": "pnpm --filter @ajaymyth/mcp test",
+    "test:npm-release": "node scripts/verify-npm-release.js",
     "demo:web": "node examples/web-demo/server.js",
     "release:patch": "npm version patch && git push --tags",
     "release:minor": "npm version minor && git push --tags",

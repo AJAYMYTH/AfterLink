@@ -21,11 +21,15 @@ Persistent connections · Built-in Pub/Sub · Automatic Zod validation · 10-byt
 [![AI Assistant](https://img.shields.io/badge/AI_Assistant-Offline_RAG-purple.svg)](https://www.npmjs.com/package/@afterlink/ai-assistant)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
 
-[**Docs**](https://afterlinkdocs.vercel.app) · [**npm**](https://www.npmjs.com/package/afterlink) · [**Examples**](./examples) · [**Benchmarks**](./BENCHMARKS.md) · [**Discussions**](https://github.com/AJAYMYTH/AfterLink/discussions) · [**Changelog**](./CHANGELOG.md)
+[**Docs**](https://afterlink-docs.vercel.app) · [**Node.js starter**](./docs/private-deployment.md) · [**npm**](https://www.npmjs.com/package/afterlink) · [**Examples**](./examples) · [**Protocol benchmarks**](./docs/protocol-benchmarks.md) · [**Discussions**](https://github.com/AJAYMYTH/AfterLink/discussions) · [**Changelog**](./CHANGELOG.md)
 
 </div>
 
 ---
+
+## Start with two Node.js services
+
+Use the [protected Node.js starter](./docs/private-deployment.md) to get a job response and a completion event over verified TLS. The same guide shows how to move the local demo to a private network. See the [basic Node.js quickstart](#quick-start) for a minimal local request and response.
 
 ## AI Agent Skill
 
@@ -69,7 +73,7 @@ development or pass your own key/cert pair for production.
 │ const { key, cert } = await generateDevCerts({ commonName: 'srv' }); │
 │ const server = new Server({                                          │
 │   port: 4443,                                                        │
-│   tls: { enabled: true, key, cert, rejectUnauthorized: false },      │
+│   tls: { enabled: true, key, cert },                                 │
 │ });                                                                  │
 │ await server.listen();                                               │
 └──────────────────────────────────────────────────────────────────────┘
@@ -84,7 +88,7 @@ development or pass your own key/cert pair for production.
 | Component | Technology |
 |---|---|
 | **Vector store** | FAISS (local, in-process) |
-| **Embeddings** | `all-MiniLM-L6-v2` via `@xenova/transformers` |
+| **Embeddings** | `all-MiniLM-L6-v2` via Transformers.js |
 | **Keyword search** | BM25 (Okapi BM25, offline) |
 | **Reranker** | `ms-marco-MiniLM-L-6-v2` cross-encoder |
 | **Query preprocessing** | Levenshtein spell-correction + acronym expansion |
@@ -109,7 +113,7 @@ The assistant handles exact questions, typos (`isntall`, `configuer`), synonyms,
 
 AfterLink is a **custom application-layer binary communication protocol** built for developers who are tired of HTTP boilerplate. It combines structured request/response, real-time pub/sub, automatic schema validation, and persistent connections — all over a compact **10-byte binary frame**.
 
-It is faster, simpler, and more developer-friendly than HTTP for modern real-time applications. You write 5 lines of code. AfterLink handles the rest.
+One connection can carry both service requests and live events. See the [protocol workloads and benchmark commands](./docs/protocol-benchmarks.md) for measurements.
 
 ---
 
@@ -384,16 +388,16 @@ A complete async-first Python client and server implementation of the AfterLink 
 
 ### Installation
 
-To install all standard packages (core, server, client, browser, cli, ai-assistant) at their latest versions:
+To install the core, server, client, and application framework together, use the umbrella package. The AI assistant is a separate install.
 
 ```bash
 npm install afterlink@latest
 ```
 
-To upgrade all installed AfterLink packages in an existing project to their latest versions, run:
+To upgrade installed AfterLink packages in an existing project, run the CLI:
 
 ```bash
-npx afterlink upgrade
+npm exec --yes --package=@afterlink/cli -- afterlink upgrade
 ```
 
 Or install individual packages:
@@ -434,7 +438,7 @@ pnpm install
 ```js
 const { Server } = require('@afterlink/server');
 
-const server = new Server({ port: 4000 });
+const server = new Server({ port: 4000, host: '127.0.0.1' });
 
 server.on('ping', async (req, res) => {
   res.send({ message: 'pong', timestamp: Date.now() });
@@ -473,15 +477,17 @@ node client.js   # Terminal 2
 ```js
 // Server with TLS
 const { Server, generateDevCerts } = require('@afterlink/server');
-const { key, cert } = await generateDevCerts({ commonName: 'my-server' });
+const { Client } = require('@afterlink/client');
+const { key, cert } = await generateDevCerts({ commonName: 'localhost' });
 
 const server = new Server({
   port: 4443,
-  tls: { enabled: true, key, cert, rejectUnauthorized: false },
+  host: '127.0.0.1',
+  tls: { enabled: true, key, cert },
 });
 
 // Client connects via afterlinks:// scheme
-const client = new Client('afterlinks://localhost:4443');
+const client = new Client('afterlinks://127.0.0.1:4443', { tls: { ca: cert } });
 ```
 
 ### Payload Compression
@@ -780,7 +786,7 @@ const server = new Server({
   host: '0.0.0.0',
   maxConnections: 10000,
   auth: { type: 'jwt', secret: process.env.JWT_SECRET },
-  tls: { enabled: true, key, cert, rejectUnauthorized: false },
+  tls: { enabled: true, key, cert },
   compression: { enabled: true, algorithm: 'zlib', threshold: 1024, level: 6 },
   rateLimit: { enabled: true, requestsPerSecond: 100, burstSize: 200 },
   shutdown: { drainTimeout: 5000, reason: 'planned_restart' },
@@ -925,7 +931,7 @@ node examples/web-demo/smoke-test.js
 | WebSocket (ws) | 0.058 | 0.037 | 0.199 | 17,054 msg/s |
 | Socket.IO | 0.096 | 0.061 | 0.362 | 10,387 msg/s |
 
-**AfterLink is 76.9% faster than WebSocket and 190.4% faster than Socket.IO.**
+This localhost run measured lower request latency for AfterLink in the small request workload.
 
 ### Throughput by Payload Size
 
@@ -937,7 +943,7 @@ node examples/web-demo/smoke-test.js
 | 4,096 | 7,450 | 12,959 | 8,736 |
 | 16,384 | 4,161 | 5,754 | 3,931 |
 
-See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology and memory usage data.
+See [Protocol benchmarks](./docs/protocol-benchmarks.md) for reproducible commands and a separate protected request-and-event workload.
 
 ---
 
@@ -955,15 +961,7 @@ See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology and memory usage data.
 
 ## Security
 
-AfterLink is secure by default. See [SECURITY.md](./SECURITY.md) for full details.
-
-- **Supply Chain Safe:** Minimal dependencies, locked versions, no postinstall scripts
-- **Protocol Hardened:** Strict frame validation, buffer limits, and MessagePack deserialization
-- **TLS Encryption:** End-to-end encrypted connections with `afterlinks://` scheme
-- **Dev Certificates:** `generateDevCerts()` for self-signed certs without external tools
-- **Rate Limiting:** Per-connection token-bucket rate limiter prevents abuse
-- **JWT Auth:** Built-in JWT validation in HELLO handshake
-- **Error Taxonomy:** 22 typed error classes for precise error handling and debugging
+The [protected Node.js starter](./docs/private-deployment.md) configures verified TLS, service authentication, separate request and subscription permissions, and connection limits. See the [security policy](./SECURITY.md) for version support and private reporting.
 
 ```bash
 pnpm audit --prod
@@ -973,7 +971,7 @@ pnpm audit --prod
 
 ## Production Deployment
 
-See [DEPLOYMENT.md](./DEPLOYMENT.md) for full guides.
+See the [private Node.js deployment guide](./docs/private-deployment.md) for the protected starter, or [DEPLOYMENT.md](./DEPLOYMENT.md) for other configurations.
 
 | Platform | Setup Time | Difficulty |
 |---|---|---|

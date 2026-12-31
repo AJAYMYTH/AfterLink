@@ -2,84 +2,31 @@
 
 ## Supported Versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.2.x   | Supported |
-| 1.1.x   | Supported |
-| 1.0.x   | End of life |
+| Version | Status |
+| --- | --- |
+| 2.1.x | Release candidate in this repository |
+| 2.0.x | Current published Node.js release line |
+| 1.2.x | Supported |
+| 1.1.x | Supported |
+| 1.0.x | End of life |
 
 ## Reporting a Vulnerability
 
-We take the security of AfterLink seriously. If you believe you have found a security vulnerability, please report it to us as described below.
+Email contact.javaliajayakumar@gmail.com to report a security problem privately. You should receive a response within 48 hours. Follow up by email if you do not hear back. Include the affected package and version, the configuration involved, and the impact. Leave credentials and private data out of the report. Use the private contact for security reports and GitHub issues for ordinary bugs.
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+## Deploying AfterLink
 
-Instead, please email us at contact.javaliajayakumar@gmail.com
+The [private Node.js deployment guide](./docs/private-deployment.md) shows how to use the protected server configuration. It requires TLS and a short-lived service identity, checks caller roles for each route, and checks subscriber roles for each topic. The server publishes completion events from trusted application code. The starter uses a private bind, request timeouts, connection and frame rate limits, and bounded buffers.
 
-You should receive a response within 48 hours. If for some reason you do not, please follow up via email to ensure we received your original message.
+Use a certificate that matches the worker's private DNS name and a client that trusts its certificate authority. Restrict access at the network boundary, inject credentials from a secret store, and use fresh service credentials when reconnecting. Run services with the permissions they need.
 
-Please include the requested information listed below (as much as you can provide) to help us better understand the nature and scope of the possible issue:
+## Dependency and Release Checks
 
-* Type of issue (e.g. buffer overflow, SQL injection, cross-site scripting, etc.)
-* Full paths of source file(s) related to the manifestation of the issue
-* The location of the affected source code (tag/branch/commit or direct URL)
-* Any special configuration required to reproduce the issue
-* Step-by-step instructions to reproduce the issue
-* Proof-of-concept or exploit code (if possible)
-* Impact of the issue, including how an attacker might exploit the issue
-
-This information will help us triage your report more quickly.
-
-## Security Architecture
-
-AfterLink is designed with security as a core principle. Here is how we protect your data:
-
-### 1. Supply Chain Security
-* **Minimal Dependencies:** We use only 3 production dependencies (`msgpackr`, `zod`, `jose`), all of which are widely audited and maintained.
-* **Locked Versions:** Every dependency version is pinned in `pnpm-lock.yaml`.
-* **No Postinstall Scripts:** AfterLink does not run any scripts during installation.
-* **Dev Dependency Isolation:** Test tools (`vitest`, etc.) are strictly isolated and never included in production builds.
-
-### 2. Protocol Security
-* **Binary Validation:** Frames are strictly validated against size limits (10-byte header, 16MB max payload).
-* **Buffer Protection:** Accumulator buffers have hard limits (64MB) to prevent memory exhaustion attacks.
-* **Type Safety:** All payloads are deserialized using MessagePack, which does not execute code.
-* **Schema Validation:** Optional Zod integration ensures payloads match expected shapes before processing.
-
-### 3. Network Security
-* **TLS Support:** Native TLS encryption for all TCP connections.
-* **JWT Authentication:** Built-in token validation during the handshake phase.
-* **Rate Limiting:** Token-bucket algorithm prevents abuse and DoS attacks.
-* **Connection Limits:** Hard limits on concurrent connections prevent resource exhaustion.
-
-### 4. Runtime Security
-* **Non-Root Execution:** AfterLink should never be run as root.
-* **Process Isolation:** Designed to run in containers with restricted permissions.
-* **Memory Safety:** Automatic garbage collection and connection cleanup prevent leaks.
-
-## AI Agent Skill
-
-The [AfterLink Agent Skill](https://github.com/AJAYMYTH/afterlink-skill) is a read-only documentation package. It contains no executable code, no dependencies, and no network calls. It only provides context files that AI agents load into their working memory.
-
-- **No runtime impact:** The skill does not modify your codebase or add dependencies.
-- **No secrets exposure:** The skill has no access to your environment variables, API keys, or credentials.
-- **Install command:** `npx skills add AJAYMYTH/afterlink-skill`
-
-## Best Practices for Users
-
-1. **Always use `pnpm install`** to ensure lockfile integrity.
-2. **Enable TLS** in production: `new Server({ tls: { cert, key } })`.
-3. **Set `AFTERLINK_JWT_SECRET`** with a strong 32+ character secret.
-4. **Run behind a reverse proxy** (Nginx/HAProxy) for additional security layers.
-5. **Keep Node.js updated** to the latest LTS version.
-6. **Monitor logs** for unusual connection patterns or error spikes.
-
-## Dependency Audit
-
-We run `pnpm audit` on every commit. You can verify the security of your installation by running:
+CI audits production dependencies and runs the workspace tests. The npm release check packs the public-form candidate, installs it in a new project, and runs the protected starter. Maintainers can run the checks locally:
 
 ```bash
 pnpm audit --prod
+pnpm test:npm-release
 ```
 
-This checks only production dependencies. Dev dependencies (used for testing) may show warnings but do not affect your production security.
+Use the npm package version and source revision when you share a check result. See the [changelog](./CHANGELOG.md) for changes in each release.

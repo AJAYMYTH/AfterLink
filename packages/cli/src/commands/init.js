@@ -1,25 +1,29 @@
 const { Command } = require('commander');
 const fs = require('fs');
 const path = require('path');
+const { version } = require('../../package.json');
+const { buildPrivateServiceFiles } = require('./private-service-starter');
 
 function buildTemplateFiles(template, opts) {
+  if (template === 'private-service') return buildPrivateServiceFiles(opts);
+
   const { name, port, ts, docker } = opts;
   const ext = ts ? 'ts' : 'js';
   const files = {};
+  const afterLinkVersion = `^${version}`;
 
   const deps = {
-    '@afterlink/core': '^2.0.3',
-    '@afterlink/server': '^2.0.3',
-    '@afterlink/client': '^2.0.3',
+    '@afterlink/core': afterLinkVersion,
+    '@afterlink/server': afterLinkVersion,
+    '@afterlink/client': afterLinkVersion,
     zod: '^3.23.0',
   };
   if (template === 'mcp-server') {
-    deps['@afterlink/mcp'] = '^2.0.3';
-  } else {
-    deps['@afterlink/app'] = '^2.0.3';
+    deps['@afterlink/mcp'] = afterLinkVersion;
   }
+  deps['@afterlink/app'] = afterLinkVersion;
   if (template === 'clustered') {
-    deps['@afterlink/cluster'] = '^2.0.3';
+    deps['@afterlink/cluster'] = afterLinkVersion;
   }
 
   const pkg = {
@@ -29,12 +33,13 @@ function buildTemplateFiles(template, opts) {
     main: `src/index.${ext}`,
     scripts: {
       start: ts ? 'tsx src/index.ts' : 'node src/index.js',
-      dev: ts ? 'afterlink dev src/index.ts' : 'afterlink dev src/index.js',
+      dev: ts ? 'tsx watch src/index.ts' : 'afterlink dev src/index.js',
       test: 'vitest run',
       doctor: `afterlink doctor tcp://127.0.0.1:${port}`,
     },
     dependencies: deps,
     devDependencies: {
+      '@afterlink/cli': afterLinkVersion,
       vitest: '^2.1.0',
       ...(ts ? { typescript: '^5.6.0', tsx: '^4.19.0', '@types/node': '^22.0.0' } : {}),
     },
@@ -299,7 +304,7 @@ function scaffoldProject(targetDir, options = {}) {
 const initCommand = new Command('init')
   .description('Scaffold a production-ready AfterLink application or MCP server')
   .argument('[dir]', 'Target directory', '.')
-  .option('-t, --template <type>', 'Template: microservice | realtime | mcp-server | clustered', 'microservice')
+  .option('-t, --template <type>', 'Template: private-service | microservice | realtime | mcp-server | clustered', 'microservice')
   .option('--name <name>', 'Package/service name')
   .option('-p, --port <port>', 'Default server port', '4000')
   .option('--ts', 'Generate TypeScript project files', false)
@@ -312,7 +317,8 @@ const initCommand = new Command('init')
       for (const f of result.files) {
         process.stdout.write(`  + ${f}\n`);
       }
-      process.stdout.write('\nNext steps:\n  npm install\n  npm run dev\n\n');
+      const startScript = result.template === 'private-service' ? 'demo' : 'dev';
+      process.stdout.write(`\nNext steps:\n  npm install\n  npm run ${startScript}\n\n`);
     } catch (err) {
       console.error(`Init failed: ${err.message}`);
       process.exit(1);

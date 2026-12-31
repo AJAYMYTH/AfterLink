@@ -42,7 +42,6 @@ mcpCommand
       prefix: options.prefix,
       clientOptions: {
         auth: options.auth,
-        tls: url.startsWith('afterlinks://') ? { rejectUnauthorized: false } : undefined,
       },
     });
     await bridge.start();

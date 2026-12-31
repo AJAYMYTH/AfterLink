@@ -1,4 +1,5 @@
 const http = require('http');
+const { version } = require('../package.json');
 const { createServerTransport, isTLSSocket, getTLSInfo } = require('./transport/tls');
 const { TokenBucket, createRateLimitMiddleware } = require('./middleware/rate-limit');
 const { GracefulShutdown } = require('./shutdown/graceful');
@@ -15,14 +16,16 @@ const {
 
 const Connection = require('./Connection');
 const Router = require('./Router');
+const { validatePrivateDeployment } = require('./private-deployment');
 
 class Server {
   constructor(config = {}) {
+    this._privateDeployment = config.privateDeployment !== undefined;
     this.config = {
       port: 4000,
-      host: '0.0.0.0',
-      maxConnections: 10000,
-      requestTimeout: 0,
+      host: this._privateDeployment ? '127.0.0.1' : '0.0.0.0',
+      maxConnections: this._privateDeployment ? 128 : 10000,
+      requestTimeout: this._privateDeployment ? 5000 : 0,
       compression: {
         enabled: false,
         algorithm: 'zlib',
@@ -30,7 +33,7 @@ class Server {
         level: 6,
       },
       rateLimit: {
-        enabled: false,
+        enabled: this._privateDeployment,
         requestsPerSecond: 100,
         burstSize: 200,
         closeAfterViolations: null,
@@ -43,7 +46,7 @@ class Server {
         notifyClients: true,
       },
       health: {
-        enabled: true,
+        enabled: !this._privateDeployment,
         path: '/__health',
         include: {
           connections: true,
@@ -71,7 +74,7 @@ class Server {
       tracing: {
         enabled: false,
         serviceName: 'afterlink-server',
-        serviceVersion: '2.0.3',
+        serviceVersion: version,
         sampleRate: 1.0,
         exporter: { type: 'console', endpoint: '' },
       },
@@ -82,13 +85,18 @@ class Server {
       this.config.compression = { ...this.config.compression, ...config.compression };
     }
     if (config.rateLimit) {
-      this.config.rateLimit = { ...this.config.rateLimit, ...config.rateLimit };
+      this.config.rateLimit = {
+        enabled: this._privateDeployment,
+        requestsPerSecond: 100,
+        burstSize: 200,
+        ...config.rateLimit,
+      };
     }
     if (config.shutdown) {
       this.config.shutdown = { ...this.config.shutdown, ...config.shutdown };
     }
     if (config.health) {
-      this.config.health = { ...this.config.health, ...config.health };
+      this.config.health = { enabled: !this._privateDeployment, ...config.health };
       if (config.health.include) {
         this.config.health.include = { ...this.config.health.include, ...config.health.include };
       }
@@ -118,6 +126,7 @@ class Server {
       metrics: this.metrics,
       tracing: this.tracing,
       defaultTimeout: this.config.requestTimeout,
+      protectedTopics: this._privateDeployment ? validatePrivateDeployment(this.config) : null,
     });
 
     this.connections = new Set();
@@ -195,7 +204,11 @@ class Server {
       }
 
       try {
-        this.transport = createServerTransport(this.config);
+        if (this._privateDeployment) validatePrivateDeployment(this.config);
+        this.transport = createServerTransport(this.config, this._privateDeployment ? { handshakeTimeout: 5000 } : {});
+        if (this._privateDeployment) {
+          this.transport.maxConnections = this.config.maxConnections;
+        }
       } catch (err) {
         return reject(err);
       }
@@ -205,7 +218,7 @@ class Server {
         if (this.tracing && this.tracing.config.enabled) {
           this.router.middlewares.unshift(createTracingMiddleware(this.tracing));
         }
-        if (this.config.rateLimit.enabled) {
+        if (this.config.rateLimit.enabled && !this._privateDeployment) {
           const rateLimitMiddleware = createRateLimitMiddleware(this.config.rateLimit);
           if (rateLimitMiddleware) {
             this.router.addMiddleware(rateLimitMiddleware);
@@ -271,6 +284,7 @@ class Server {
       } else {
         this.logger.error(`Server error: ${err.message}`);
         this._emit('error', err);
+        if (!this._listening) reject(err);
       }
     });
 
@@ -360,6 +374,7 @@ class Server {
 
     const conn = new Connection(socket, this.router, {
       auth: this.config.auth,
+      privateDeployment: this._privateDeployment,
       compression: this.config.compression,
       rateLimit: this.config.rateLimit,
       logger: this.logger,

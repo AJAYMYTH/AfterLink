@@ -15,7 +15,7 @@ const { errors: { TLSCertInvalidError } } = require('@ajaymyth/core');
  * @param {number} [options.tls.sessionTimeout=300] - TLS session cache timeout (seconds)
  * @returns {tls.Server|net.Server}
  */
-function createServerTransport(options) {
+function createServerTransport(options, transportOptions = {}) {
   if (options.tls?.enabled) {
     validateTlsConfig(options.tls);
 
@@ -27,6 +27,7 @@ function createServerTransport(options) {
       rejectUnauthorized: options.tls.rejectUnauthorized ?? true,
       minVersion: options.tls.minVersion ?? 'TLSv1.2',
       sessionTimeout: options.tls.sessionTimeout ?? 300,
+      ...transportOptions,
     });
   }
 

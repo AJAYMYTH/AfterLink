@@ -1,12 +1,13 @@
 const { Client } = require('@ajaymyth/client');
+const { readFileSync } = require('node:fs');
 
 async function main() {
   console.log('🔒 Connecting to TLS server...');
 
-  const client = new Client('afterlinks://localhost:4443', {
-    tls: {
-      rejectUnauthorized: false, // Accept self-signed dev certs
-    },
+  const certificateFile = process.argv[2];
+  if (!certificateFile) throw new Error('Pass the certificate path printed by the TLS server');
+  const client = new Client('afterlinks://127.0.0.1:4443', {
+    tls: { ca: readFileSync(certificateFile) },
   });
 
   await client.connect();

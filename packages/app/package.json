@@ -1,6 +1,6 @@
 {
   "name": "@ajaymyth/app",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "description": "Production application framework for AfterLink — modular routes, typed config, RBAC guards, DI, API contracts, and typed RPC clients",
   "main": "src/index.js",
   "types": "types/index.d.ts",

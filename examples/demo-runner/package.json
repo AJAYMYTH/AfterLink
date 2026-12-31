@@ -9,6 +9,6 @@
   "dependencies": {
     "@ajaymyth/server": "workspace:*",
     "@ajaymyth/client": "workspace:*",
-    "zod": "^3.23.0"
+    "zod": "^4.6.6"
   }
 }

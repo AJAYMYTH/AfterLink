@@ -2,23 +2,15 @@ import { Server as AfterLinkServer } from '@ajaymyth/server';
 import { Client as AfterLinkClient } from '@ajaymyth/client';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { cpus, release } from 'node:os';
 import { Server as SocketIOServer } from 'socket.io';
 import { io as ioclient } from 'socket.io-client';
+import { stats } from './stats.js';
 
 const WARMUP = 100;
 const ITERATIONS = 10000;
 const PAYLOAD_SIZES = [64, 256, 1024, 4096, 16384];
-
-function stats(arr) {
-  const sorted = [...arr].sort((a, b) => a - b);
-  const avg = sorted.reduce((a, b) => a + b, 0) / sorted.length;
-  const p50 = sorted[Math.floor(sorted.length * 0.5)];
-  const p95 = sorted[Math.floor(sorted.length * 0.95)];
-  const p99 = sorted[Math.floor(sorted.length * 0.99)];
-  const min = sorted[0];
-  const max = sorted[sorted.length - 1];
-  return { avg, p50, p95, p99, min, max };
-}
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,7 +19,7 @@ function delay(ms) {
 // ===================== AFTERLINK =====================
 
 async function benchAfterLink(port) {
-  const server = new AfterLinkServer({ port });
+  const server = new AfterLinkServer({ port, host: '127.0.0.1' });
   server.on('ping', async (req, res) => {
     res.send({ pong: true });
   });
@@ -59,7 +51,7 @@ async function benchAfterLink(port) {
 // ===================== WEBSOCKET =====================
 
 async function benchWebSocket(port) {
-  const wss = new WebSocketServer({ port });
+  const wss = new WebSocketServer({ port, host: '127.0.0.1' });
 
   await new Promise((resolve) => {
     wss.on('connection', (ws) => {
@@ -119,7 +111,7 @@ async function benchSocketIO(port) {
     });
   });
 
-  await new Promise((resolve) => httpServer.listen(port, resolve));
+  await new Promise((resolve) => httpServer.listen(port, '127.0.0.1', resolve));
 
   const socket = ioclient(`http://127.0.0.1:${port}`, {
     transports: ['websocket'],
@@ -161,7 +153,7 @@ async function benchPayloadThroughput(port, type) {
   const results = [];
 
   if (type === 'afterlink') {
-    const server = new AfterLinkServer({ port });
+    const server = new AfterLinkServer({ port, host: '127.0.0.1' });
     server.on('echo', async (req, res) => {
       res.send(req.body);
     });
@@ -185,7 +177,7 @@ async function benchPayloadThroughput(port, type) {
 
     await server.close();
   } else if (type === 'websocket') {
-    const wss = new WebSocketServer({ port });
+    const wss = new WebSocketServer({ port, host: '127.0.0.1' });
     await new Promise((resolve) => {
       wss.on('connection', (ws) => ws.on('message', (data) => ws.send(data)));
       wss.on('listening', resolve);
@@ -220,7 +212,7 @@ async function benchPayloadThroughput(port, type) {
     const httpServer = createServer();
     const io = new SocketIOServer(httpServer, { cors: { origin: '*' }, transports: ['websocket'] });
     io.on('connection', (socket) => socket.on('echo', (data) => socket.emit('response', data)));
-    await new Promise((resolve) => httpServer.listen(port, resolve));
+    await new Promise((resolve) => httpServer.listen(port, '127.0.0.1', resolve));
 
     for (const size of PAYLOAD_SIZES) {
       const socket = ioclient(`http://127.0.0.1:${port}`, { transports: ['websocket'], forceNew: true });
@@ -256,7 +248,10 @@ async function run() {
   console.log('╚══════════════════════════════════════════════════════════╝');
   console.log(`   Iterations: ${ITERATIONS} | Warmup: ${WARMUP}`);
   console.log(`   Node.js: ${process.version}`);
-  console.log(`   Platform: ${process.platform} (${process.arch})`);
+  console.log(`   Platform: ${process.platform} ${release()} (${process.arch})`);
+  console.log(`   CPU: ${cpus()[0]?.model}`);
+  console.log(`   Base Git revision: ${execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()}`);
+  console.log(`   Working tree changes: ${Boolean(execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim())}`);
 
   // Latency comparison
   console.log('\n📊 LATENCY COMPARISON (Request/Response)');
@@ -324,17 +319,6 @@ async function run() {
   }
 
   console.log('   └──────────┴──────────────┴──────────────┴──────────────┘');
-
-  // Summary
-  const alResult = results.find((r) => r.name === 'AfterLink');
-  const wsResult = results.find((r) => r.name === 'WebSocket (ws)');
-  const siResult = results.find((r) => r.name === 'Socket.IO');
-
-  console.log('\n📈 SUMMARY');
-  console.log('─'.repeat(80));
-  console.log(`   AfterLink vs WebSocket: ${((alResult.throughput / wsResult.throughput - 1) * 100).toFixed(1)}% ${alResult.throughput > wsResult.throughput ? 'faster' : 'slower'}`);
-  console.log(`   AfterLink vs Socket.IO: ${((alResult.throughput / siResult.throughput - 1) * 100).toFixed(1)}% ${alResult.throughput > siResult.throughput ? 'faster' : 'slower'}`);
-  console.log(`   WebSocket vs Socket.IO: ${((wsResult.throughput / siResult.throughput - 1) * 100).toFixed(1)}% ${wsResult.throughput > siResult.throughput ? 'faster' : 'slower'}`);
 
   console.log('\n✅ Benchmarks complete');
 }

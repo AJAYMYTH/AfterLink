@@ -14,10 +14,12 @@ const net = require('net');
 function createClientTransport(url, options = {}) {
   const isTLS = url.protocol === 'afterlinks:';
   const port = parseInt(url.port, 10) || (isTLS ? 443 : 4000);
+  const host = url.hostname.replace(/^\[|\]$/g, '');
 
   if (isTLS) {
     return tls.connect({
-      host: url.hostname,
+      host,
+      servername: net.isIP(host) ? undefined : host,
       port,
       ca: options.tls?.ca,
       rejectUnauthorized: options.tls?.rejectUnauthorized ?? true,
@@ -27,7 +29,7 @@ function createClientTransport(url, options = {}) {
   }
 
   return net.connect({
-    host: url.hostname,
+    host,
     port,
     timeout: options.connectTimeout,
   });

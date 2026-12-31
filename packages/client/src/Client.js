@@ -221,19 +221,23 @@ class Client {
         return;
       }
 
-      this.socket.on('data', (d) => this._handleData(d));
-      this.socket.once('connect', () => {
+      const socket = this.socket;
+      socket.on('data', (d) => this._handleData(d));
+      socket.once(this._tlsEnabled ? 'secureConnect' : 'connect', () => {
         clearTimeout(connectTimeout);
-        this._connected = true;
-        this._connecting = false;
-        this._reconnectAttempts = 0;
-        this._serverClosing = false;
-        this._startPingInterval();
         this._doHandshake().then((ackData) => {
+          if (socket.destroyed) throw new Error('Connection closed during handshake');
+          this._connected = true;
+          this._connecting = false;
+          this._reconnectAttempts = 0;
+          this._serverClosing = false;
+          this._startPingInterval();
           this._emit('connected', ackData);
           resolve(ackData);
         }).catch((err) => {
+          this._connecting = false;
           this._connected = false;
+          socket.destroy();
           reject(err);
         });
       });
@@ -249,7 +253,11 @@ class Client {
           reject(err);
         }
       });
-      this.socket.on('close', () => this._onDisconnect());
+      socket.on('close', () => {
+        clearTimeout(connectTimeout);
+        this._onDisconnect();
+        reject(new Error('Connection closed'));
+      });
     });
   }
 
@@ -288,7 +296,10 @@ class Client {
         this._compression.level = this.options.compression?.level ?? 6;
         this._compression.threshold = this.options.compression?.threshold ?? 1024;
         resolve(data);
-      }, reject, 0);
+      }, (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      }, 0);
 
       if (this.socket && !this.socket.destroyed) {
         this.socket.write(frame);
@@ -480,10 +491,18 @@ class Client {
     if (!this._handlers.has(topic)) {
       this._handlers.set(topic, new Set());
     }
-    this._handlers.get(topic).add(handler);
+    const handlers = this._handlers.get(topic);
+    const existingHandler = handlers.has(handler);
+    handlers.add(handler);
 
     return new Promise((resolve, reject) => {
-      this.pending.add(id, resolve, reject);
+      this.pending.add(id, resolve, (error) => {
+        if (!existingHandler && this._handlers.get(topic) === handlers) {
+          handlers.delete(handler);
+          if (handlers.size === 0) this._handlers.delete(topic);
+        }
+        reject(error);
+      });
       this.socket.write(frame);
     });
   }

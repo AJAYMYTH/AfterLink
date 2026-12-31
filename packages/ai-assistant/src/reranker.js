@@ -1,15 +1,3 @@
-let pipeline;
-let env;
-
-// Lazily import @xenova/transformers to prevent load delays
-async function getTransformers() {
-  const transformers = await import('@xenova/transformers');
-  pipeline = transformers.pipeline;
-  env = transformers.env;
-  
-  // Rely on default cached paths and environment settings
-}
-
 class CrossEncoderReranker {
   constructor() {
     this.modelName = 'Xenova/ms-marco-MiniLM-L-6-v2';
@@ -19,13 +7,10 @@ class CrossEncoderReranker {
   async initialize() {
     if (this.reranker) return;
     
-    if (!pipeline) {
-      await getTransformers();
-    }
-    
     try {
+      const { pipeline } = await import('@huggingface/transformers');
       // Cross-encoders are represented as text-classification pipelines in Transformers.js
-      this.reranker = await pipeline('text-classification', this.modelName);
+      this.reranker = await pipeline('text-classification', this.modelName, { dtype: 'q8' });
     } catch (err) {
       console.error(`[AI-Reranker] Failed to load reranker model ${this.modelName}: ${err.message}`);
       throw err;

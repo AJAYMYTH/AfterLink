@@ -82,7 +82,7 @@ class TracingManager {
     this.config = {
       enabled: false,
       serviceName: 'afterlink-server',
-      serviceVersion: '2.0.3',
+      serviceVersion: require('../../package.json').version,
       exporter: { type: 'console', endpoint: '', headers: {} },
       sampleRate: 1.0,
       propagateContext: true,

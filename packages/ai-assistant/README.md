@@ -1,12 +1,12 @@
-# @ajaymyth/ai-assistant (Proprietary Neural Network Model)
+# @ajaymyth/ai-assistant
 
-A fully-custom, 100% offline **Multi-Layer Perceptron (MLP) Neural Network** built entirely from scratch in Node.js. 
+The chat command searches AfterLink documentation, examples, and source code on your machine. It combines Transformers.js embeddings, FAISS vector search, BM25 keyword search, and a cross-encoder reranker.
 
-This package does **not** rely on Ollama, Llama, Gemini, OpenAI, or any other pre-trained third-party LLMs. It represents your own proprietary neural network trained directly on the AfterLink Communication Protocol source code, examples, and documentation, complete with high-fidelity CLI micro-animations.
+The package also includes a separate custom multilayer perceptron trainer for experimenting with the documentation dataset.
 
 ---
 
-## Technical Architecture
+## Optional MLP trainer architecture
 
 * **Input Layer**: Vector size equal to vocabulary size (default: 800 most frequent tokens across the codebase). Evaluated using normalized bag-of-words.
 * **Hidden Layer**: 64 neurons utilizing the ReLU (Rectified Linear Unit) activation function.
@@ -44,7 +44,7 @@ packages/ai-assistant/
 
 ## 1. Prerequisites & Setup
 
-Ensure you have Node.js 20.0.0 or higher installed. There are **no other software dependencies** (no Ollama, no API keys, no python binaries).
+Use Node.js 20.9 or later. The current chat command retrieves documentation locally with Transformers.js and FAISS. It downloads the embedding and reranking models on first use and reuses the cached models after that.
 
 Install the package developer dependencies:
 
@@ -52,9 +52,11 @@ Install the package developer dependencies:
 pnpm install
 ```
 
+The assistant can reopen existing `faiss.index` and `docstore.json` files. It saves new indexes in a single checkpoint that keeps the vectors and document labels together.
+
 ---
 
-## 2. Training Your Custom Model
+## 2. Indexing documentation and running the optional trainer
 
 To index your codebase and train your proprietary neural network, execute the compilation pipeline:
 
@@ -62,7 +64,7 @@ To index your codebase and train your proprietary neural network, execute the co
 # Step 1: Ingest documentation and source code
 node packages/ai-assistant/src/ingest.js
 
-# Step 2: Train the Multi-Layer Perceptron Neural Network
+# Optional: Train the multilayer perceptron
 node packages/ai-assistant/src/train.js
 ```
 
@@ -72,7 +74,7 @@ During execution of `train.js`, the script will build the vectorizer vocabulary,
 
 ## 3. Launching the Assistant
 
-To query your trained model and seek assistance on building applications, troubleshooting bugs, or retrieving specifications with animated transitions:
+Launch the chat command to ask about building applications, troubleshooting bugs, or looking up protocol details.
 
 ```bash
 node packages/ai-assistant/src/chat.js

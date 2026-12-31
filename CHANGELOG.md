@@ -10,6 +10,8 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ## [Unreleased]
 
 ### Added
+- **Private Node.js starter** with verified TLS, short-lived service tokens, role-protected requests and subscriptions, and completion events published by the worker.
+- **Public npm smoke test** that packs the candidate packages, installs them in a clean project, and runs the protected starter's job flow.
 - **Production MCP SDK & Dev MCP Server (`@afterlink/mcp`)**: added `McpServer`, `McpClient`, `StdioMcpTransport`, `HttpMcpTransport` (Streamable HTTP + SSE), `AfterLinkMcpServerTransport` (binary AL/2 + streaming tool calls + Pub/Sub notifications), `StdioToAfterLinkBridge`, `fromAfterLinkServer()`, and `createDevMcpServer()` (`afterlink_inspect_project`, `afterlink_probe_server`, `afterlink_call_route`, `afterlink_generate_snippet`, `afterlink_diagnose_error`).
 - **Production Application Framework (`@afterlink/app`)**: added `createApp`, `createModule`, `defineRoute`, `defineConfig` (with secret redaction), `requireAuth`/`requireRoles` RBAC guards, contract introspection (`getContract()`), TypeScript codegen (`generateClientTypes()`), and `createTypedClient()`.
 - **Core Schema Compiler (`@afterlink/core`)**: added zero-dependency `schema` utilities (`toJsonSchema`, `validateSchema`, `isZodSchema`, `isPlainJsonSchema`).
@@ -20,6 +22,9 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - **Docs & Project Memory**: added `AGENTS.md` (Astryx v2.0.3 design system guidance), `MEMORY.md`, and `codebase-memory-mcp` ADR; updated `README.md`, `dart/README.md`, and `docs/index.html` to reflect `v2.0.3`.
 
 ### Changed
+- Updated the example validators and benchmark transports. The optional AI assistant now uses Transformers.js and FAISS directly and can load existing FAISS indexes.
+- **Node client** waits for TLS verification before sending HELLO and removes handlers for failed subscriptions.
+- **Node release guide** documents the starter, migration, private reporting, workload-specific protocol benchmarks, and the pilot.
 - **Web Demo — Astryx design system (`examples/web-demo`)**: migrated styling to `@astryxdesign/core` + `@astryxdesign/theme-neutral` CSS tokens, added light/dark theme switching, replaced emojis with an inline `#ic-*` SVG sprite, and added `public/brand/` PNG lockup/favicons.
 - **CI — Release workflow (`.github/workflows/release.yml`)**: upgraded `pnpm/action-setup` to `v6.1.0`, added npm OIDC trusted-publishing diagnostics, enabled `workflow_dispatch`, and added an optional `only` (`pnpm --filter`) input for targeted package republishing.
 - **Dart CHANGELOG**: added `2.0.3` release notes to `dart/CHANGELOG.md` for pub.dev publishing.

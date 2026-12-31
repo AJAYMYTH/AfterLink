@@ -32,13 +32,17 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run benchmarks
-        run: node runner.js
-        continue-on-error: true
+        shell: bash
+        run: |
+          node runner.js | tee "$RUNNER_TEMP/afterlink-protocol.txt"
+          node private-service.js | tee "$RUNNER_TEMP/afterlink-private-service.json"
         working-directory: benchmarks
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-results
-          path: benchmarks/
+          path: |
+            ${{ runner.temp }}/afterlink-protocol.txt
+            ${{ runner.temp }}/afterlink-private-service.json
           retention-days: 30

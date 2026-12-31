@@ -1,4 +1,3 @@
-import { ZodSchema } from 'zod';
 import { CompressionOptions, CompressionAlgorithm } from '@ajaymyth/core';
 import { AfterLinkError } from '@ajaymyth/core/types/errors';
 
@@ -85,6 +84,14 @@ export interface LoggerOptions {
   sink?:    (level: string, line: string) => void;
 }
 
+export interface PrivateDeploymentOptions {
+  /** Exact topic names and the service roles allowed to subscribe. */
+  topics: Record<string, readonly string[]>;
+}
+
+export type RouteSchema<T = unknown> = { parse(value: unknown): T } |
+  ((value: unknown) => T) | Record<string, unknown>;
+
 export interface ServerOptions {
   port:            number;
   host?:           string;
@@ -99,9 +106,12 @@ export interface ServerOptions {
   metrics?:        MetricsOptions;
   tracing?:        TracingOptions;
   logger?:         boolean | LoggerOptions | StructuredLogger;
+  privateDeployment?: PrivateDeploymentOptions;
   auth?: {
     type:    'jwt';
     secret:  string;
+    issuer?: string;
+    audience?: string;
   };
 }
 
@@ -160,7 +170,7 @@ export interface RouteOptions {
   timeout?:      number;
   auth?:         boolean;
   roles?:        string[];
-  outputSchema?: ZodSchema<unknown> | null;
+  outputSchema?: RouteSchema | null;
   description?:  string;
   tags?:         string[];
   streaming?:    boolean;
@@ -170,8 +180,8 @@ export interface RouteOptions {
 
 export interface RouteDefinition {
   name:         string;
-  schema:       ZodSchema<unknown> | null;
-  outputSchema: ZodSchema<unknown> | null;
+  schema:       RouteSchema | null;
+  outputSchema: RouteSchema | null;
   description:  string;
   tags:         string[];
   auth:         boolean;
@@ -279,7 +289,7 @@ export function createTracingMiddleware(tracingManager: TracingManager): Middlew
 
 export class Router {
   constructor(options?: { logger?: StructuredLogger; metrics?: MetricsRegistry; tracing?: TracingManager; defaultTimeout?: number });
-  register<TBody = unknown>(route: string, handler: RouteHandler<TBody>, schema?: ZodSchema<TBody> | null, options?: RouteOptions): void;
+  register<TBody = unknown>(route: string, handler: RouteHandler<TBody>, schema?: RouteSchema<TBody> | null, options?: RouteOptions): void;
   getRouteDefinitions(): RouteDefinition[];
   addMiddleware(middleware: MiddlewareFunction): void;
   publish(topic: string, data: unknown): void;
@@ -296,14 +306,14 @@ export class Server {
   on<TBody = unknown>(
     route:    string,
     handler:  RouteHandler<TBody>,
-    schema?:  ZodSchema<TBody> | null,
+    schema?:  RouteSchema<TBody> | null,
     options?: RouteOptions
   ): this;
 
   onStream<TBody = unknown>(
     route:    string,
     handler:  RouteHandler<TBody>,
-    schema?:  ZodSchema<TBody> | null,
+    schema?:  RouteSchema<TBody> | null,
     options?: RouteOptions
   ): this;
 

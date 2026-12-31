@@ -9,6 +9,7 @@ const {
     REQUEST,
     ROUTE_REQUEST,
     STREAM_START,
+    STREAM_DATA,
     RESPONSE,
     STREAM_END,
   },
@@ -19,6 +20,8 @@ const {
   },
 } = require('@ajaymyth/core');
 const FrameAccumulator = require('./FrameAccumulator');
+const PRIVATE_BUFFER_LIMIT = 1024 * 1024;
+const PRIVATE_TOKEN_LIFETIME_SECONDS = 900;
 
 class Connection {
   constructor(socket, router, options = {}) {
@@ -29,6 +32,9 @@ class Connection {
     this.logger = options.logger || null;
     this._id = `conn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     this._closed = false;
+    this._authenticationPending = false;
+    this._sessionExpiresAt = Infinity;
+    this._sessionTimer = null;
 
     // Compression state (negotiated during handshake)
     this._compression = {
@@ -47,7 +53,8 @@ class Connection {
     this._incomingStreams = new Map();
 
     try {
-      this.accumulator = new FrameAccumulator(this._handleFrame.bind(this));
+      this.accumulator = new FrameAccumulator(this._handleFrame.bind(this),
+        options.privateDeployment ? { maxBufferSize: PRIVATE_BUFFER_LIMIT } : {});
     } catch (err) {
       this._onError(err);
       socket.destroy();
@@ -57,6 +64,10 @@ class Connection {
     socket.on('data', (data) => this._onData(data));
     socket.on('close', () => this._onClose());
     socket.on('error', (err) => this._onError(err));
+    if (options.privateDeployment) {
+      this._sessionTimer = setTimeout(() => this.destroy(), 5000);
+      this._sessionTimer.unref();
+    }
   }
 
   getId() {
@@ -84,6 +95,18 @@ class Connection {
 
   _handleFrame(frame) {
     if (this._closed) return;
+
+    if (this.options.privateDeployment) {
+      if (Date.now() >= this._sessionExpiresAt || this._authenticationPending ||
+          (this._rateBucket && !this._rateBucket.consume().allowed)) {
+        this.destroy();
+        return;
+      }
+      if (compression.isCompressed(frame.flags) || [STREAM_START, STREAM_DATA, STREAM_END].includes(frame.type)) {
+        this.sendError('NOT_SUPPORTED', 'Private deployment supports uncompressed requests and events', frame.messageId);
+        return;
+      }
+    }
 
     if (frame.type === HELLO && !this.session) {
       this._handleHandshake(frame);
@@ -119,17 +142,27 @@ class Connection {
   }
 
   async _handleHandshake(frame) {
+    const isPrivate = this.options.privateDeployment;
+    if (isPrivate) this._authenticationPending = true;
     try {
       const data = Serializer.decode(frame.payload);
       const sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-      if (this.options.auth && data.auth) {
-        await this._validateAuth(data.auth);
+      const user = isPrivate || (this.options.auth && data.auth) ? await this._validateAuth(data.auth) : null;
+      if (this._closed || this.socket.destroyed) return;
+
+      if (isPrivate) {
+        this._sessionExpiresAt = user.exp * 1000;
+        const remaining = this._sessionExpiresAt - Date.now();
+        if (remaining <= 0) throw new AuthFailedError('Service identity expired');
+        clearTimeout(this._sessionTimer);
+        this._sessionTimer = setTimeout(() => this.destroy(), remaining);
+        this._sessionTimer.unref();
       }
 
       const serverCompression = this.options.compression || {};
       const clientAlgorithm = data.compression || 'none';
-      const serverEnabled = serverCompression.enabled !== false;
+      const serverEnabled = !isPrivate && serverCompression.enabled !== false;
       const serverAlgorithm = serverCompression.algorithm || 'zlib';
 
       let agreedAlgorithm = 'none';
@@ -156,14 +189,16 @@ class Connection {
         connectedAt: new Date().toISOString(),
         remoteAddress: this.getRemoteAddress(),
         compression: agreedAlgorithm,
-        user: this._jwtPayload || null,
+        user: user || null,
       };
 
       const ackPayload = Serializer.encode({
         session_id: sessionId,
         server_version: this.session.protocol === 2 ? 'AL/2' : 'AL/1.1',
         accepted_protocol: this.session.protocol === 2 ? 'v2' : 'v1',
-        capabilities: ['streaming', 'pubsub', 'compression', 'rate-limit', 'priority', 'routing-key'],
+        capabilities: isPrivate
+          ? ['pubsub', 'rate-limit', 'priority', 'routing-key']
+          : ['streaming', 'pubsub', 'compression', 'rate-limit', 'priority', 'routing-key'],
         compression: agreedAlgorithm,
         rateLimit: this.options.rateLimit?.enabled
           ? {
@@ -174,29 +209,53 @@ class Connection {
       });
       this.send(HELLO_ACK, 0, frame.messageId, ackPayload);
     } catch (err) {
-      if (err instanceof AuthFailedError) {
+      if (isPrivate) {
+        this.sendError('AUTH_FAILED', 'A valid service identity is required', frame.messageId);
+        this._closed = true;
+        this.socket.destroySoon();
+      } else if (err instanceof AuthFailedError) {
         this.sendError(err.code, err.message);
+        this.socket.destroy();
       } else {
         this.sendError('AUTH_FAILED', err.message);
+        this.socket.destroy();
       }
-      this.socket.destroy();
+    } finally {
+      this._authenticationPending = false;
     }
   }
 
   async _validateAuth(token) {
+    const isPrivate = this.options.privateDeployment;
+    if (isPrivate && (typeof token !== 'string' || !token)) {
+      throw new AuthFailedError('Missing service identity');
+    }
     if (this.options.auth?.type === 'jwt' && this.options.auth.secret) {
       const { jwtVerify } = await import('jose');
+      const { secret, issuer, audience } = this.options.auth;
       const { payload } = await jwtVerify(
         token,
-        new TextEncoder().encode(this.options.auth.secret)
+        new TextEncoder().encode(secret),
+        isPrivate ? {
+          algorithms: ['HS256'],
+          issuer,
+          audience,
+          requiredClaims: ['sub', 'iat', 'exp'],
+          maxTokenAge: PRIVATE_TOKEN_LIFETIME_SECONDS,
+        } : undefined
       );
-      this._jwtPayload = payload;
+      if (isPrivate && (typeof payload.sub !== 'string' || !payload.sub.trim() ||
+          !Number.isSafeInteger(payload.exp) || !Number.isSafeInteger(payload.iat) ||
+          payload.exp - payload.iat > PRIVATE_TOKEN_LIFETIME_SECONDS)) {
+        throw new AuthFailedError('Invalid service identity claims');
+      }
       return payload;
     }
   }
 
   send(type, flags, messageId, payload) {
-    if (this._closed || this.socket.destroyed) return;
+    if (this._closed || this.socket.destroyed ||
+        (this.options.privateDeployment && Date.now() >= this._sessionExpiresAt)) return;
     try {
       let finalPayload = payload;
       let finalFlags = flags;
@@ -214,6 +273,10 @@ class Connection {
       const frame = Frame.encode(type, finalFlags, messageId, finalPayload, {
         version: this.session?.protocol === 2 ? 2 : 1,
       });
+      if (this.options.privateDeployment && this.socket.writableLength + frame.length > PRIVATE_BUFFER_LIMIT) {
+        this.destroy();
+        return;
+      }
       this.socket.write(frame);
 
       if (type === RESPONSE || type === ERROR || type === STREAM_END) {
@@ -245,6 +308,7 @@ class Connection {
 
   _onClose() {
     this._closed = true;
+    clearTimeout(this._sessionTimer);
     for (const controller of this._abortControllers.values()) {
       controller.abort(new Error('Client disconnected'));
     }
@@ -264,7 +328,8 @@ class Connection {
   }
 
   isActive() {
-    return !this._closed && !this.socket.destroyed && this.session !== null;
+    return !this._closed && !this.socket.destroyed && this.session !== null &&
+      (!this.options.privateDeployment || Date.now() < this._sessionExpiresAt);
   }
 }
 

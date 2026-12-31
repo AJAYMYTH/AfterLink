@@ -17,7 +17,7 @@ Persistent connections · Built-in Pub/Sub · Automatic Zod validation · 10-byt
 [![Compression](https://img.shields.io/badge/Compression-zlib%2FBrotli-orange.svg)](./CHANGELOG.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
 
-[**Docs**](https://afterlinkdocs.vercel.app) · [**npm**](https://www.npmjs.com/package/afterlink) · [**Examples**](./examples) · [**Benchmarks**](./BENCHMARKS.md) · [**Discussions**](https://github.com/AJAYMYTH/AfterLink/discussions) · [**Changelog**](./CHANGELOG.md)
+[**Docs**](https://afterlink-docs.vercel.app) · [**npm**](https://www.npmjs.com/package/afterlink) · [**Examples**](./examples) · [**Protocol benchmarks**](https://github.com/AJAYMYTH/AfterLink/blob/main/docs/protocol-benchmarks.md) · [**Discussions**](https://github.com/AJAYMYTH/AfterLink/discussions) · [**Changelog**](./CHANGELOG.md)
 
 </div>
 
@@ -183,15 +183,15 @@ node client.js   # Terminal 2
 ```js
 // Server with TLS
 const { Server, generateDevCerts } = require('@ajaymyth/server');
-const { key, cert } = await generateDevCerts({ commonName: 'my-server' });
+const { key, cert } = await generateDevCerts({ commonName: 'localhost' });
 
 const server = new Server({
   port: 4443,
-  tls: { enabled: true, key, cert, rejectUnauthorized: false },
+  tls: { enabled: true, key, cert },
 });
 
 // Client connects via afterlinks:// scheme
-const client = new Client('afterlinks://localhost:4443');
+const client = new Client('afterlinks://localhost:4443', { tls: { ca: cert } });
 ```
 
 ### Payload Compression
@@ -456,7 +456,7 @@ const server = new Server({
   host: '0.0.0.0',
   maxConnections: 10000,
   auth: { type: 'jwt', secret: process.env.JWT_SECRET },
-  tls: { enabled: true, key, cert, rejectUnauthorized: false },
+  tls: { enabled: true, key, cert },
   compression: { enabled: true, algorithm: 'zlib', threshold: 1024, level: 6 },
   rateLimit: { enabled: true, requestsPerSecond: 100, burstSize: 200 },
   shutdown: { drainTimeout: 5000, reason: 'planned_restart' },
@@ -570,7 +570,7 @@ cd examples/demo-runner && node index.js
 | WebSocket (ws) | 0.058 | 0.037 | 0.199 | 17,054 msg/s |
 | Socket.IO | 0.096 | 0.061 | 0.362 | 10,387 msg/s |
 
-**AfterLink is 76.9% faster than WebSocket and 190.4% faster than Socket.IO.**
+In this localhost run, AfterLink had lower request latency in the small request workload.
 
 ### Throughput by Payload Size
 
@@ -582,7 +582,7 @@ cd examples/demo-runner && node index.js
 | 4,096 | 7,450 | 12,959 | 8,736 |
 | 16,384 | 4,161 | 5,754 | 3,931 |
 
-See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology and memory usage data.
+See the [protocol benchmarks](https://github.com/AJAYMYTH/AfterLink/blob/main/docs/protocol-benchmarks.md) for the workload and commands.
 
 ---
 
@@ -600,7 +600,7 @@ See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology and memory usage data.
 
 ## Security
 
-AfterLink is secure by default. See [SECURITY.md](./SECURITY.md) for full details.
+Use the [protected Node.js starter](https://github.com/AJAYMYTH/AfterLink/blob/main/docs/private-deployment.md) for private service-to-service deployments. See the [security policy](https://github.com/AJAYMYTH/AfterLink/blob/main/SECURITY.md) for supported versions and reporting.
 
 - **Supply Chain Safe:** Minimal dependencies, locked versions, no postinstall scripts
 - **Protocol Hardened:** Strict frame validation, buffer limits, and MessagePack deserialization
