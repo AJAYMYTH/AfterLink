@@ -5,6 +5,10 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
+      restore_previous_latest:
+        description: 'Restore afterlink@latest to 2.0.3 after the incomplete 2.1.0 publication'
+        type: boolean
+        default: false
       only:
         description: 'Optional pnpm --filter selector for a partial publish (e.g. "afterlink")'
         required: false
@@ -15,7 +19,28 @@ permissions:
   id-token: write
 
 jobs:
+  restore-latest:
+    if: inputs.restore_previous_latest == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Restore the previous working npm version
+        shell: bash
+        run: |
+          latest=$(npm view afterlink dist-tags.latest --registry=https://registry.npmjs.org/)
+          if [[ "$latest" != 2.1.0 ]]; then
+            echo "::error::Expected afterlink@latest to be 2.1.0. Found $latest."
+            exit 1
+          fi
+          npx --yes --package=npm@11.21.0 -- npm dist-tag add afterlink@2.0.3 latest --registry=https://registry.npmjs.org/
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
   publish:
+    if: inputs.restore_previous_latest != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -87,7 +112,12 @@ jobs:
               )
             done
           fi
-          pnpm "${args[@]}" -r publish --access public --no-git-checks --provenance --registry=https://registry.npmjs.org
+          if [[ -z "$PUBLISH_ONLY" ]]; then
+            pnpm --filter '!afterlink' -r publish --access public --no-git-checks --provenance --registry=https://registry.npmjs.org
+            pnpm --filter afterlink -r publish --access public --no-git-checks --provenance --registry=https://registry.npmjs.org
+          else
+            pnpm "${args[@]}" -r publish --access public --no-git-checks --provenance --registry=https://registry.npmjs.org
+          fi
         env:
           PUBLISH_ONLY: ${{ inputs.only }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
